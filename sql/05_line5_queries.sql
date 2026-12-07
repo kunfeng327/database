@@ -19,6 +19,17 @@ LEFT JOIN service_order o
 GROUP BY s.schedule_id, s.booked
 HAVING s.booked <> COUNT(DISTINCT o.order_id);
 
+-- 线2 孤儿派单检查：结果应为 0 行，当前派单必须能找到对应预约班次
+SELECT d.dispatch_id, d.order_id, d.caregiver_id, o.appoint_time
+FROM dispatch d
+JOIN service_order o ON o.order_id=d.order_id
+LEFT JOIN schedule s
+  ON s.caregiver_id=d.caregiver_id
+ AND s.work_date=DATE(o.appoint_time)
+ AND s.shift=CASE WHEN TIME(o.appoint_time)<'12:00:00' THEN '上午' ELSE '下午' END
+WHERE d.is_current=1
+  AND s.schedule_id IS NULL;
+
 -- 1. 申报追溯：补贴申报 → 订单 → 服务项目 → 派单护工
 SELECT cl.claim_id,
        cl.claim_period,
