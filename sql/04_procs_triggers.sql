@@ -87,7 +87,8 @@ BEGIN
   DECLARE v_item_id INT;
   DECLARE v_capable INT;
 
-  SELECT status INTO v_order_status FROM service_order WHERE order_id = NEW.order_id;
+  SELECT status, item_id INTO v_order_status, v_item_id
+    FROM service_order WHERE order_id = NEW.order_id;
   IF v_order_status NOT IN ('待派单','已派单') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '派单失败：订单当前状态不允许派单';
   END IF;
@@ -124,8 +125,6 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '派单失败：该护工当班已接满（已接单量=可接单量）';
   END IF;
 
-  SELECT item_id INTO v_item_id
-    FROM service_order WHERE order_id = NEW.order_id;
   SELECT COUNT(*) INTO v_capable
     FROM caregiver_item
    WHERE caregiver_id = NEW.caregiver_id
