@@ -119,15 +119,23 @@ def dispatch_order(cur, order_id, caregiver_id):
 
 
 def complete_dispatch(cur, dispatch_id, note, role, caregiver_id):
-    cur.execute("SELECT caregiver_id FROM dispatch WHERE dispatch_id=%s", dispatch_id)
+    cur.execute("""SELECT d.caregiver_id, d.is_current, o.status
+                    FROM dispatch d
+                    JOIN service_order o ON o.order_id = d.order_id
+                   WHERE d.dispatch_id=%s
+                   FOR UPDATE""", dispatch_id)
     dispatch = cur.fetchone()
     if not dispatch:
         raise OrderError("派单不存在")
+    if not dispatch["is_current"]:
+        raise OrderError("历史派单不能完成服务")
+    if dispatch["status"] not in ("已派单", "服务中"):
+        raise OrderError(f"订单当前状态为「{dispatch['status']}」，不允许完成服务")
     if role == "护工" and dispatch["caregiver_id"] != caregiver_id:
         raise OrderError("无权限：该派单不属于当前护工")
     cur.execute("""UPDATE dispatch SET arrive_time=COALESCE(arrive_time,NOW()-INTERVAL 90 MINUTE),
                          leave_time=NOW(), service_note=%s, confirmed=1
-                         WHERE dispatch_id=%s AND confirmed=0""", (note, dispatch_id))
+                         WHERE dispatch_id=%s AND is_current=1 AND confirmed=0""", (note, dispatch_id))
     if cur.rowcount == 0:
         raise OrderError("派单不存在或此前已确认完成")
     return {"dispatch_id": dispatch_id}

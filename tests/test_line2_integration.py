@@ -7,6 +7,7 @@
 import datetime as dt
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -20,15 +21,18 @@ except ModuleNotFoundError:  # pragma: no cover - dependency availability
 BACKEND = Path(__file__).resolve().parents[1] / "src" / "backend"
 sys.path.insert(0, str(BACKEND))
 
-from db import DB_CONFIG  # noqa: E402
-from order_dao import (  # noqa: E402
-    complete_dispatch,
-    OrderError,
-    create_order,
-    dispatch_order,
-    reassign_dispatch,
-    recommend_caregivers,
-)
+if PYMYSQL_AVAILABLE:
+    from db import DB_CONFIG  # noqa: E402
+    from order_dao import (  # noqa: E402
+        complete_dispatch,
+        OrderError,
+        create_order,
+        dispatch_order,
+        reassign_dispatch,
+        recommend_caregivers,
+    )
+else:  # pragma: no cover - only used when the optional dependency is absent
+    DB_CONFIG = {}
 
 
 @unittest.skipUnless(PYMYSQL_AVAILABLE, "未安装 PyMySQL，跳过线2集成测试")
@@ -50,6 +54,25 @@ class Line2IntegrationTest(unittest.TestCase):
         try:
             with conn.cursor() as cur:
                 placeholders = ",".join(["%s"] * len(cls.created_orders))
+                cur.execute(f"""UPDATE schedule s
+                                JOIN (
+                                  SELECT d.caregiver_id,
+                                         DATE(o.appoint_time) AS work_date,
+                                         CASE WHEN TIME(o.appoint_time)<'12:00:00'
+                                              THEN '上午' ELSE '下午' END AS shift,
+                                         COUNT(*) AS dispatch_count
+                                    FROM dispatch d
+                                    JOIN service_order o ON o.order_id=d.order_id
+                                   WHERE d.order_id IN ({placeholders})
+                                     AND d.is_current=1
+                                   GROUP BY d.caregiver_id, DATE(o.appoint_time),
+                                            CASE WHEN TIME(o.appoint_time)<'12:00:00'
+                                                 THEN '上午' ELSE '下午' END
+                                ) x ON x.caregiver_id=s.caregiver_id
+                                   AND x.work_date=s.work_date
+                                   AND x.shift=s.shift
+                                   SET s.booked=GREATEST(s.booked-x.dispatch_count,0)""",
+                            cls.created_orders)
                 cur.execute(f"DELETE FROM dispatch WHERE order_id IN ({placeholders})", cls.created_orders)
                 cur.execute(f"DELETE FROM service_order WHERE order_id IN ({placeholders})", cls.created_orders)
             conn.commit()
@@ -160,6 +183,116 @@ class Line2IntegrationTest(unittest.TestCase):
                                 GROUP BY s.schedule_id, s.booked
                                HAVING s.booked <> COUNT(DISTINCT o.order_id)""")
                 self.assertEqual(cur.fetchall(), [])
+        finally:
+            conn.close()
+
+    def test_concurrent_dispatch_last_slot_only_one_succeeds(self):
+        order_ids = [self._new_order(), self._new_order()]
+        schedule_id = None
+        original = None
+        setup_conn = pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
+        try:
+            with setup_conn.cursor() as cur:
+                cur.execute("""SELECT s.schedule_id, s.capacity, s.booked
+                                 FROM schedule s
+                                 JOIN service_order o
+                                   ON s.work_date=DATE(o.appoint_time)
+                                  AND s.shift=CASE WHEN TIME(o.appoint_time)<'12:00:00'
+                                                   THEN '上午' ELSE '下午' END
+                                WHERE o.order_id=%s AND s.caregiver_id=6
+                                FOR UPDATE""", (order_ids[0],))
+                original = cur.fetchone()
+                self.assertIsNotNone(original)
+                schedule_id = original["schedule_id"]
+                cur.execute("UPDATE schedule SET capacity=booked+1 WHERE schedule_id=%s",
+                            (schedule_id,))
+            setup_conn.commit()
+        finally:
+            setup_conn.close()
+
+        barrier = threading.Barrier(2)
+        results = []
+        result_lock = threading.Lock()
+
+        def worker(order_id):
+            conn = pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
+            outcome = None
+            try:
+                barrier.wait(timeout=5)
+                with conn.cursor() as cur:
+                    dispatch_order(cur, order_id, 6)
+                conn.commit()
+                outcome = ("ok", None)
+            except Exception as exc:
+                conn.rollback()
+                outcome = ("error", getattr(exc, "args", [None])[0])
+            finally:
+                conn.close()
+                with result_lock:
+                    results.append(outcome)
+
+        threads = [threading.Thread(target=worker, args=(oid,)) for oid in order_ids]
+        try:
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            self.assertEqual(sum(1 for status, _ in results if status == "ok"), 1)
+            self.assertEqual(sum(1 for status, code in results
+                                 if status == "error" and code == 1644), 1)
+        finally:
+            cleanup = pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
+            try:
+                with cleanup.cursor() as cur:
+                    placeholders = ",".join(["%s"] * len(order_ids))
+                    cur.execute(f"DELETE FROM dispatch WHERE order_id IN ({placeholders})", order_ids)
+                    cur.execute(f"DELETE FROM service_order WHERE order_id IN ({placeholders})", order_ids)
+                    if schedule_id and original:
+                        cur.execute("""UPDATE schedule SET capacity=%s, booked=%s
+                                        WHERE schedule_id=%s""",
+                                    (original["capacity"], original["booked"], schedule_id))
+                cleanup.commit()
+            finally:
+                cleanup.close()
+            for order_id in order_ids:
+                if order_id in self.created_orders:
+                    self.created_orders.remove(order_id)
+
+    def test_historical_dispatch_cannot_complete(self):
+        order_id = self._new_order()
+        dispatch_id = self._dispatch(order_id)
+        conn = pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
+        try:
+            with conn.cursor() as cur:
+                reassign_dispatch(cur, dispatch_id, "测试历史派单")
+            conn.commit()
+            with conn.cursor() as cur:
+                with self.assertRaises(OrderError):
+                    complete_dispatch(cur, dispatch_id, "不应完成", "社区管理员", None)
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_schedule_update_rejects_overlapping_shift(self):
+        conn = pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""SELECT morning.schedule_id
+                                 FROM schedule morning
+                                 JOIN schedule afternoon
+                                   ON afternoon.caregiver_id=morning.caregiver_id
+                                  AND afternoon.work_date=morning.work_date
+                                  AND afternoon.shift='下午'
+                                WHERE morning.shift='上午'
+                                LIMIT 1""")
+                row = cur.fetchone()
+                self.assertIsNotNone(row)
+                with self.assertRaises(pymysql.err.OperationalError) as caught:
+                    cur.execute("UPDATE schedule SET shift='全天' WHERE schedule_id=%s",
+                                (row["schedule_id"],))
+            conn.rollback()
+            self.assertEqual(caught.exception.args[0], 1644)
         finally:
             conn.close()
 

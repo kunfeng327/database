@@ -7,6 +7,8 @@
 """
 import os
 
+import pymysql
+
 DB_CONFIG = {
     "host": os.environ.get("MYSQL_HOST", "127.0.0.1"),
     "port": int(os.environ.get("MYSQL_PORT", "3306")),
@@ -38,3 +40,32 @@ if os.environ.get("MYSQL_PWD"):
     DB_CONFIG["password"] = os.environ["MYSQL_PWD"]
 if os.environ.get("MYSQL_DB"):
     DB_CONFIG["database"] = os.environ["MYSQL_DB"]
+
+
+class DatabaseSignalError(Exception):
+    """数据库触发器 SIGNAL 返回的可展示业务错误。"""
+
+
+def get_conn():
+    """创建统一的 DictCursor 数据库连接。"""
+    return pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
+
+
+def run_in_transaction(fn):
+    """统一事务边界：成功提交，异常回滚，触发器错误转换为业务错误。"""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            result = fn(cur)
+        conn.commit()
+        return result
+    except pymysql.err.OperationalError as exc:
+        conn.rollback()
+        if exc.args and exc.args[0] == 1644:
+            raise DatabaseSignalError(exc.args[1]) from exc
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
