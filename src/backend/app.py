@@ -23,7 +23,7 @@ from pathlib import Path
 import pymysql
 from flask import Flask, jsonify, request, send_file, send_from_directory, session
 
-from db import DB_CONFIG
+from db import DatabaseSignalError, get_conn, run_in_transaction
 from care_plan_dao import (
     CarePlanError,
     PACKAGE_NAMES,
@@ -71,10 +71,6 @@ _expired_plans_check_lock = threading.Lock()
 
 
 # ------------------------------------------------------------------ 工具
-def get_conn():
-    return pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
-
-
 def _pause_expired_plans_once_per_day():
     global _expired_plans_checked_on
     today = dt.date.today()
@@ -134,24 +130,9 @@ class BizError(Exception):
     """业务规则不满足（由本文件或数据库触发器 SIGNAL 抛出）。"""
 
 
-def run_in_transaction(fn):
-    """在单个事务里执行 fn(cursor)，返回其结果；BizError/触发器错误都会回滚。"""
-    conn = get_conn()
-    try:
-        with conn.cursor() as cur:
-            result = fn(cur)
-        conn.commit()
-        return result
-    except pymysql.err.OperationalError as e:
-        conn.rollback()
-        if e.args and e.args[0] == 1644:  # 触发器 SIGNAL
-            raise BizError(e.args[1])
-        raise
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+@app.errorhandler(DatabaseSignalError)
+def handle_database_signal(e):
+    return jsonify({"ok": False, "msg": str(e)}), 400
 
 
 @app.errorhandler(BizError)
