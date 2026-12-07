@@ -21,15 +21,18 @@ except ModuleNotFoundError:  # pragma: no cover - dependency availability
 BACKEND = Path(__file__).resolve().parents[1] / "src" / "backend"
 sys.path.insert(0, str(BACKEND))
 
-from db import DB_CONFIG  # noqa: E402
-from order_dao import (  # noqa: E402
-    complete_dispatch,
-    OrderError,
-    create_order,
-    dispatch_order,
-    reassign_dispatch,
-    recommend_caregivers,
-)
+if PYMYSQL_AVAILABLE:
+    from db import DB_CONFIG  # noqa: E402
+    from order_dao import (  # noqa: E402
+        complete_dispatch,
+        OrderError,
+        create_order,
+        dispatch_order,
+        reassign_dispatch,
+        recommend_caregivers,
+    )
+else:  # pragma: no cover - only used when the optional dependency is absent
+    DB_CONFIG = {}
 
 
 @unittest.skipUnless(PYMYSQL_AVAILABLE, "未安装 PyMySQL，跳过线2集成测试")
