@@ -467,7 +467,8 @@ def community_distribution_report():
 @login_required()
 def communities():
     return jsonify({"ok": True, "data": query_all(
-        "SELECT community_id, name, district FROM community ORDER BY community_id")})
+        """SELECT community_id, name, district, service_radius_km, longitude, latitude
+           FROM community ORDER BY community_id""")})
 
 
 @app.get("/api/elders/<int:elder_id>/detail")
@@ -1010,8 +1011,11 @@ def line3_work_hours():
                wh.dispatch_id, d.order_id, e.name AS elder_name, si.name AS item_name,
                wh.checkin_time, wh.checkout_time, wh.checkin_location,
                wh.checkin_lng, wh.checkin_lat, wh.checkout_lng, wh.checkout_lat,
-               wh.fence_result, wh.fence_distance_m, wh.valid_hours, wh.review_status
+               wh.fence_result, wh.fence_distance_m, wh.valid_hours, wh.review_status,
+               c.longitude AS fence_lng, c.latitude AS fence_lat,
+               c.service_radius_km AS fence_radius_km
           FROM work_hour wh
+          JOIN community c ON c.community_id = e.community_id
           JOIN caregiver cg ON cg.caregiver_id = wh.caregiver_id
           JOIN dispatch d ON d.dispatch_id = wh.dispatch_id
           JOIN service_order o ON o.order_id = d.order_id
@@ -1031,8 +1035,11 @@ def line3_pending_checkin():
     """查询当前处于已派单/服务中且尚未签到的派单记录，供前端一键签到"""
     sql = """
         SELECT d.dispatch_id, d.order_id, d.caregiver_id, cg.name AS caregiver_name,
-               e.name AS elder_name, e.address, si.name AS item_name, o.appoint_time
+               e.name AS elder_name, e.address, si.name AS item_name, o.appoint_time,
+               c.longitude AS fence_lng, c.latitude AS fence_lat,
+               c.service_radius_km AS fence_radius_km
           FROM dispatch d
+          JOIN community c ON c.community_id = e.community_id
           JOIN caregiver cg ON cg.caregiver_id = d.caregiver_id
           JOIN service_order o ON o.order_id = d.order_id
           JOIN elder e ON e.elder_id = o.elder_id
