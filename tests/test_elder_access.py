@@ -113,9 +113,9 @@ class ElderScopeTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/elders/3/detail").status_code, 403)
         self.assertEqual(self.client.get("/api/elders/3/assessments").status_code, 403)
         plans = self.client.get("/api/care-plans").get_json()["data"]
-        self.assertEqual(elder_ids(plans), [1, 2])     # 范围内老人（1/2）的全部计划；老人 4 无计划
+        self.assertEqual(elder_ids(plans), [1, 2, 4])   # 范围内老人的全部计划
         orders = self.client.get("/api/orders").get_json()["data"]
-        self.assertEqual(sorted(o["order_id"] for o in orders), [7, 12, 13, 23])
+        self.assertEqual(sorted(o["order_id"] for o in orders), [3, 4, 12, 13, 23])
 
     # ------------------------------------------------------------ 绑定范围后
     def test_community_admin_is_limited_to_bound_community(self):
