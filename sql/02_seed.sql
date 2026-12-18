@@ -141,6 +141,10 @@ INSERT INTO care_plan (plan_id, elder_id, package_name, frequency, start_date, e
 (19,2,'助洁关怀包','每周1次保洁',         DATE_SUB(CURDATE(), INTERVAL 400 DAY), DATE_SUB(CURDATE(), INTERVAL 100 DAY),1,'结束'),
 (20,3,'失能照护包','每日助浴',             DATE_SUB(CURDATE(), INTERVAL 380 DAY), DATE_SUB(CURDATE(), INTERVAL 80 DAY),4,'结束');
 
+-- 暂停原因：6 号为管理员人工暂停；9、11 号因评估过期被系统暂停（复评后可自动恢复）
+UPDATE care_plan SET pause_reason = CASE plan_id WHEN 6 THEN '人工暂停' ELSE '评估过期' END
+ WHERE plan_id IN (6, 9, 11);
+
 -- 服务项目
 INSERT INTO service_item (item_id, name, type, unit, guide_price, std_hours, subsidizable) VALUES
 (1,'上门助餐配餐','助餐','次',20.00,1.0,1),

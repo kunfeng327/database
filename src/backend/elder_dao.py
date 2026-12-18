@@ -6,7 +6,8 @@
 - 本模块负责档案/评估的业务规则校验与 SQL，供路由层在事务中调用；
 - 评估等级按得分核定（演示口径，与种子数据一致）：
   ≥85 能力完好 / 75-84 轻度失能 / 50-74 中度失能 / <50 重度失能；
-- 评估结果一年有效；录入新评估后，该老人因评估过期被暂停的照护计划自动恢复。
+- 评估结果一年有效；录入新评估后，该老人因「评估过期」被暂停的照护计划自动恢复
+  （人工暂停的计划不会被动恢复）。
 """
 import datetime as dt
 import re
@@ -182,7 +183,7 @@ def update_elder(cur, elder_id, payload):
 # ------------------------------------------------------------------ 评估
 def record_assessment(cur, elder_id, payload, assessor):
     """录入能力评估：等级按得分核定，结果一年有效；
-    该老人因评估过期被暂停的照护计划随复评自动恢复。"""
+    该老人因评估过期被暂停的照护计划随复评自动恢复（人工暂停的不恢复）。"""
     _require_elder(cur, elder_id, active_only=True, for_update=True)
     scale = payload.get("scale", "ADL")
     if scale not in SCALES:
@@ -203,7 +204,8 @@ def record_assessment(cur, elder_id, payload, assessor):
         (elder_id, scale, score, level, assessor, assess_date, expire_date),
     )
     assessment_id = cur.lastrowid  # INSERT 后立即保存
-    # 复评时仅恢复最新的暂停计划，避免同一老人同时有多个生效计划。
+    # 复评只恢复「因评估过期被系统暂停」的计划：管理员人工暂停或原因待确认的计划保持不动，
+    # 已过结束日期的计划也不再恢复。同一老人同时只允许一条生效计划。
     cur.execute(
         """SELECT plan_id FROM care_plan
            WHERE elder_id=%s AND status='生效'
@@ -215,14 +217,17 @@ def record_assessment(cur, elder_id, payload, assessor):
     if not active_plan:
         cur.execute(
             """SELECT plan_id FROM care_plan
-               WHERE elder_id=%s AND status='暂停'
+               WHERE elder_id=%s AND status='暂停' AND pause_reason='评估过期'
+                 AND end_date >= CURDATE()
                ORDER BY plan_id DESC LIMIT 1 FOR UPDATE""",
             (elder_id,),
         )
         paused_plan = cur.fetchone()
         if paused_plan:
             cur.execute(
-                "UPDATE care_plan SET status='生效' WHERE plan_id=%s AND status='暂停'",
+                """UPDATE care_plan
+                      SET status='生效', pause_reason=NULL
+                    WHERE plan_id=%s AND status='暂停' AND pause_reason='评估过期'""",
                 (paused_plan["plan_id"],),
             )
             resumed = cur.rowcount
@@ -236,13 +241,14 @@ def record_assessment(cur, elder_id, payload, assessor):
 
 def pause_expired_plans(cur):
     """评估到期自动暂停照护计划（与存储过程 sp_pause_expired_plans 同一规则）。
-    返回本次暂停的计划数。演示页面走存储过程，DAO 内联同款 UPDATE 便于事务组合。"""
+    暂停原因记为「评估过期」，复评时可自动恢复。返回本次暂停的计划数。"""
     cur.execute(
         """UPDATE care_plan p
            JOIN (SELECT elder_id, MAX(expire_date) AS latest_expire
                    FROM assessment GROUP BY elder_id) a
              ON a.elder_id = p.elder_id
-            SET p.status = '暂停'
+            SET p.status = '暂停',
+                p.pause_reason = '评估过期'
           WHERE p.status = '生效'
             AND a.latest_expire < CURDATE()"""
     )

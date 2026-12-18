@@ -98,7 +98,7 @@ def list_care_plans(cur, elder_id=None, scope=None):
     sql = """
         SELECT p.plan_id, p.elder_id, e.name AS elder_name,
                p.package_name, p.frequency, p.start_date, p.end_date,
-               p.caregiver_id, c.name AS caregiver_name, p.status
+               p.caregiver_id, c.name AS caregiver_name, p.status, p.pause_reason
         FROM care_plan p
         JOIN elder e ON e.elder_id=p.elder_id
         LEFT JOIN caregiver c ON c.caregiver_id=p.caregiver_id
@@ -119,7 +119,7 @@ def list_care_plans(cur, elder_id=None, scope=None):
 def get_care_plan(cur, plan_id):
     cur.execute(
         """SELECT plan_id, elder_id, package_name, frequency, start_date,
-                  end_date, caregiver_id, status
+                  end_date, caregiver_id, status, pause_reason
            FROM care_plan WHERE plan_id=%s""",
         (plan_id,),
     )
@@ -146,11 +146,14 @@ def create_care_plan(cur, payload):
         _require_valid_assessment(cur, elder_id)
         _ensure_no_active_plan(cur, elder_id)
 
+    # 人工制定/修改产生的暂停记为「人工暂停」；「评估过期」只由系统自动暂停写入
     cur.execute(
         """INSERT INTO care_plan
-           (elder_id, package_name, frequency, start_date, end_date, caregiver_id, status)
-           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-        (elder_id, package_name, frequency, start_date, end_date, caregiver_id, status),
+           (elder_id, package_name, frequency, start_date, end_date, caregiver_id, status,
+            pause_reason)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (elder_id, package_name, frequency, start_date, end_date, caregiver_id, status,
+         "人工暂停" if status == "暂停" else None),
     )
     return {"plan_id": cur.lastrowid, "elder_id": elder_id, "status": status}
 
@@ -187,6 +190,9 @@ def update_care_plan(cur, plan_id, payload):
             raise CarePlanError("计划状态只能是「生效/暂停/结束」")
         fields.append("status=%s")
         args.append(status)
+        # 暂停原因随状态维护：人工改为暂停 → 人工暂停；恢复为生效/结束 → 清空
+        fields.append("pause_reason=%s")
+        args.append("人工暂停" if status == "暂停" else None)
 
     start = payload.get("start_date", row["start_date"])
     end = payload.get("end_date", row["end_date"])

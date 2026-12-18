@@ -27,7 +27,8 @@ BEGIN
   JOIN (SELECT elder_id, MAX(expire_date) AS latest_expire
           FROM assessment GROUP BY elder_id) a
     ON a.elder_id = p.elder_id
-   SET p.status = '暂停'
+   SET p.status = '暂停',
+      p.pause_reason = '评估过期'
    WHERE p.status = '生效'
      AND a.latest_expire < CURDATE();
   SELECT ROW_COUNT() AS paused_plans;
@@ -53,11 +54,20 @@ BEGIN
   END IF;
 END$$
 
+-- 暂停原因兜底：任何写入口把计划改为暂停而未注明原因时记为「人工暂停」；
+-- 离开暂停状态（生效/结束）时清空原因，避免恢复后残留旧原因
+DELIMITER $$
 CREATE TRIGGER tr_care_plan_before_update
 BEFORE UPDATE ON care_plan
 FOR EACH ROW
 BEGIN
   DECLARE latest_expire DATE;
+  IF NEW.status = '暂停' AND OLD.status <> '暂停' AND NEW.pause_reason IS NULL THEN
+    SET NEW.pause_reason = '人工暂停';
+  END IF;
+  IF NEW.status <> '暂停' THEN
+    SET NEW.pause_reason = NULL;
+  END IF;
   IF NEW.status = '生效' THEN
     SELECT MAX(expire_date) INTO latest_expire
       FROM assessment WHERE elder_id = NEW.elder_id;

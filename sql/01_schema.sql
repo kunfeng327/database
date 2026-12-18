@@ -93,6 +93,7 @@ CREATE TABLE care_plan (
   end_date     DATE NOT NULL,
   caregiver_id INT NULL COMMENT '责任护工',
   status       ENUM('生效','暂停','结束') NOT NULL DEFAULT '生效',
+  pause_reason VARCHAR(30) NULL COMMENT '暂停原因：评估过期(系统自动暂停，复评后可恢复)/人工暂停/待确认；非暂停状态为空',
   active_elder_id INT GENERATED ALWAYS AS (
     CASE WHEN status='生效' THEN elder_id ELSE NULL END
   ) STORED,
@@ -102,6 +103,12 @@ CREATE TABLE care_plan (
   UNIQUE KEY uk_care_plan_one_active_per_elder (active_elder_id),
   INDEX idx_plan_elder (elder_id, status)
 );
+
+-- 已有数据库不重建而升级时，手工执行：
+--   ALTER TABLE care_plan ADD COLUMN pause_reason VARCHAR(30) NULL
+--     COMMENT '暂停原因：评估过期(系统自动暂停，复评后可恢复)/人工暂停/待确认；非暂停状态为空';
+--   UPDATE care_plan SET pause_reason='待确认' WHERE status='暂停' AND pause_reason IS NULL;
+--   -- 旧数据不能一概当作评估过期：先标「待确认」，人工核对后再改为 评估过期 / 人工暂停。
 
 -- ------------------------- 6 服务项目 -------------------------
 CREATE TABLE service_item (
