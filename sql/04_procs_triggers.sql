@@ -15,6 +15,7 @@ DROP TRIGGER IF EXISTS tr_dispatch_check_item;
 DROP TRIGGER IF EXISTS tr_schedule_before_update;
 DROP TRIGGER IF EXISTS tr_work_hour_before_update;
 DROP TRIGGER IF EXISTS tr_vital_sign_before_insert;
+DROP TRIGGER IF EXISTS tr_vital_sign_before_update;
 DROP TRIGGER IF EXISTS tr_emergency_before_update;
 -- ---------------------------------------------------------------------
 -- 存储过程：评估到期自动暂停照护计划（任务书示例场景）
@@ -245,6 +246,32 @@ BEGIN
 END$$
 
 -- ---------------------------------------------------------------------
+-- 触发器4b 体征数据修改后同步异常标记（BEFORE UPDATE ON vital_sign）：
+--   仅当 metric_type / metric_value 发生变化时，按与 INSERT 触发器完全相同的阈值规则重算；
+--   只改采集时间、数据来源等字段时不动人工确认过的标记
+--   （阈值仅为当前 Demo 规则，不是临床诊断标准，真实业务需专业规则与人工复核）
+-- ---------------------------------------------------------------------
+DELIMITER $$
+CREATE TRIGGER tr_vital_sign_before_update
+BEFORE UPDATE ON vital_sign
+FOR EACH ROW
+BEGIN
+  IF NOT (OLD.metric_type <=> NEW.metric_type)
+     OR NOT (OLD.metric_value <=> NEW.metric_value) THEN
+    SET NEW.abnormal_flag = CASE NEW.metric_type
+      WHEN '收缩压' THEN IF(NEW.metric_value BETWEEN 90 AND 140, '正常', '待确认')
+      WHEN '舒张压' THEN IF(NEW.metric_value BETWEEN 60 AND 90,  '正常', '待确认')
+      WHEN '心率'   THEN IF(NEW.metric_value BETWEEN 60 AND 100, '正常', '待确认')
+      WHEN '血氧'   THEN IF(NEW.metric_value BETWEEN 95 AND 100, '正常', '待确认')
+      WHEN '体温'   THEN IF(NEW.metric_value BETWEEN 36.0 AND 37.3, '正常', '待确认')
+      WHEN '血糖'   THEN IF(NEW.metric_value BETWEEN 3.9 AND 6.1, '正常', '待确认')
+      ELSE '正常'
+    END;
+  END IF;
+END$$
+DELIMITER ;
+
+-- ---------------------------------------------------------------------
 -- 触发器5 应急事件自动升级（BEFORE UPDATE ON emergency）：
 --   待响应事件被更新（回填响应人/到场时间）时，若已超过该等级响应时限，
 --   自动把等级升级一档（一般→紧急→危急）并打上 escalated 标记，记录升级时间与升级前等级；
@@ -418,20 +445,43 @@ DELIMITER ;
 
 -- ---------------------------------------------------------------------
 -- 触发器：抽查评分回写护工评分（对应任务书 2.1.5「抽查结果与护工评分挂钩」）
---   规则：抽查录入评分（0-100）时，按 1:20 折算到护工评分（0-5），保留 1 位小数
+--   规则：护工评分 = 累计抽查均分 / 20，保留 1 位小数（0-100 分制折算到 0-5）
+--   实现方式：每次抽查记录新增 / 修改 / 删除后，按质检明细「整体重新聚合」该护工的
+--   rating_cnt、rating_sum、rating，不在各分支里做容易漏加减的增量计算。
+--   · INSERT            → 重算 NEW.caregiver_id
+--   · UPDATE            → 重算 OLD.caregiver_id；归属护工变化时再重算 NEW.caregiver_id
+--   · DELETE            → 重算 OLD.caregiver_id
+--   无有效评分时（rating_cnt = 0）：rating_sum = 0、rating_cnt = 0，rating 保留档案当前值
+--   （种子里的初始评分），不置 NULL 也不强行改写——rating 列为 NOT NULL。
+--   阈值与口径仅为课程 Demo 规则。
 -- ---------------------------------------------------------------------
 DELIMITER $$
+
+-- 被下面三个触发器共用的重算逻辑：按护工编号整体重算评分汇总
+DROP PROCEDURE IF EXISTS sp_recalc_caregiver_rating$$
+CREATE PROCEDURE sp_recalc_caregiver_rating(IN p_caregiver_id INT)
+BEGIN
+  DECLARE v_cnt INT DEFAULT 0;
+  DECLARE v_sum INT DEFAULT 0;
+  SELECT COUNT(qi.score), COALESCE(SUM(qi.score), 0)
+    INTO v_cnt, v_sum
+    FROM quality_inspection qi
+   WHERE qi.caregiver_id = p_caregiver_id
+     AND qi.score IS NOT NULL;
+  UPDATE caregiver cg
+     SET cg.rating_cnt = v_cnt,
+         cg.rating_sum = v_sum,
+         cg.rating = IF(v_cnt > 0, ROUND(v_sum / v_cnt / 20, 1), cg.rating)
+   WHERE cg.caregiver_id = p_caregiver_id;
+END$$
+
 DROP TRIGGER IF EXISTS tr_inspection_after_insert$$
 CREATE TRIGGER tr_inspection_after_insert
 AFTER INSERT ON quality_inspection
 FOR EACH ROW
 BEGIN
-  IF NEW.score IS NOT NULL AND NEW.caregiver_id IS NOT NULL THEN
-    UPDATE caregiver cg
-       SET cg.rating = ROUND((cg.rating_sum + NEW.score) / (cg.rating_cnt + 1) / 20, 1),
-           cg.rating_sum = cg.rating_sum + NEW.score,
-           cg.rating_cnt = cg.rating_cnt + 1
-     WHERE cg.caregiver_id = NEW.caregiver_id;
+  IF NEW.caregiver_id IS NOT NULL THEN
+    CALL sp_recalc_caregiver_rating(NEW.caregiver_id);
   END IF;
 END$$
 
@@ -440,12 +490,22 @@ CREATE TRIGGER tr_inspection_after_update
 AFTER UPDATE ON quality_inspection
 FOR EACH ROW
 BEGIN
-  IF NEW.score IS NOT NULL AND OLD.score IS NULL AND NEW.caregiver_id IS NOT NULL THEN
-    UPDATE caregiver cg
-       SET cg.rating = ROUND((cg.rating_sum + NEW.score) / (cg.rating_cnt + 1) / 20, 1),
-           cg.rating_sum = cg.rating_sum + NEW.score,
-           cg.rating_cnt = cg.rating_cnt + 1
-     WHERE cg.caregiver_id = NEW.caregiver_id;
+  IF OLD.caregiver_id IS NOT NULL THEN
+    CALL sp_recalc_caregiver_rating(OLD.caregiver_id);
+  END IF;
+  IF NEW.caregiver_id IS NOT NULL
+     AND NOT (OLD.caregiver_id <=> NEW.caregiver_id) THEN
+    CALL sp_recalc_caregiver_rating(NEW.caregiver_id);
+  END IF;
+END$$
+
+DROP TRIGGER IF EXISTS tr_inspection_after_delete$$
+CREATE TRIGGER tr_inspection_after_delete
+AFTER DELETE ON quality_inspection
+FOR EACH ROW
+BEGIN
+  IF OLD.caregiver_id IS NOT NULL THEN
+    CALL sp_recalc_caregiver_rating(OLD.caregiver_id);
   END IF;
 END$$
 DELIMITER ;
