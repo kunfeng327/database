@@ -457,6 +457,51 @@ DELIMITER ;
 -- ---------------------------------------------------------------------
 DELIMITER $$
 
+-- ---------------------------------------------------------------------
+-- 触发器：质检记录与订单一致性（BEFORE INSERT / UPDATE ON quality_inspection）
+--   关联了订单的质检记录，其护工必须是该订单的当前派单护工；
+--   两个独立外键只能保证各自存在，保证不了二者匹配
+-- ---------------------------------------------------------------------
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_insert$$
+CREATE TRIGGER tr_inspection_consistency_before_insert
+BEFORE INSERT ON quality_inspection
+FOR EACH ROW
+BEGIN
+  DECLARE v_current_caregiver INT;
+  IF NEW.order_id IS NOT NULL THEN
+    SELECT caregiver_id INTO v_current_caregiver
+      FROM dispatch WHERE order_id = NEW.order_id AND is_current = 1;
+    IF v_current_caregiver IS NULL THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：该订单没有当前派单记录，无法关联护工';
+    END IF;
+    IF NEW.caregiver_id IS NULL OR NEW.caregiver_id <> v_current_caregiver THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：质检护工与订单当前派单护工不一致';
+    END IF;
+  END IF;
+END$$
+
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_update$$
+CREATE TRIGGER tr_inspection_consistency_before_update
+BEFORE UPDATE ON quality_inspection
+FOR EACH ROW
+BEGIN
+  DECLARE v_current_caregiver INT;
+  IF NEW.order_id IS NOT NULL THEN
+    SELECT caregiver_id INTO v_current_caregiver
+      FROM dispatch WHERE order_id = NEW.order_id AND is_current = 1;
+    IF v_current_caregiver IS NULL THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：该订单没有当前派单记录，无法关联护工';
+    END IF;
+    IF NEW.caregiver_id IS NULL OR NEW.caregiver_id <> v_current_caregiver THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：质检护工与订单当前派单护工不一致';
+    END IF;
+  END IF;
+END$$
+
 -- 被下面三个触发器共用的重算逻辑：按护工编号整体重算评分汇总
 DROP PROCEDURE IF EXISTS sp_recalc_caregiver_rating$$
 CREATE PROCEDURE sp_recalc_caregiver_rating(IN p_caregiver_id INT)

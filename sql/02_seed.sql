@@ -20,6 +20,8 @@ DROP TRIGGER IF EXISTS tr_vital_sign_before_update;
 DROP TRIGGER IF EXISTS tr_inspection_after_insert;
 DROP TRIGGER IF EXISTS tr_inspection_after_update;
 DROP TRIGGER IF EXISTS tr_inspection_after_delete;
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_insert;
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_update;
 DROP TRIGGER IF EXISTS tr_emergency_before_update;
 SET FOREIGN_KEY_CHECKS = 0;
 TRUNCATE emergency;     TRUNCATE vital_sign;     TRUNCATE device;

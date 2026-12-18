@@ -166,7 +166,7 @@ class CaregiverRatingRecalcTest(unittest.TestCase):
         pending = execute(
             """INSERT INTO quality_inspection
                  (order_id, caregiver_id, inspection_method, inspection_status, inspector, inspected_at)
-               VALUES (23, %s, '电话回访', '待抽查', %s, NOW())""", (self.FIRST, self.INSPECTOR))
+               VALUES (NULL, %s, '电话回访', '待抽查', %s, NOW())""", (self.FIRST, self.INSPECTOR))
         self.assertEqual(self.summary(self.FIRST), (4.8, 0, 0))
         execute(
             """UPDATE quality_inspection SET inspection_status='已抽查', score=95,

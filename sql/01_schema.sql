@@ -151,8 +151,15 @@ CREATE TABLE dispatch (
   confirmed      TINYINT(1) NOT NULL DEFAULT 0 COMMENT '家属确认(双方签字)',
   is_current     TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否当前派单(改派后置0)',
   reassign_reason VARCHAR(100) NULL COMMENT '改派原因',
+  -- 同一订单最多一条「当前派单」：is_current=1 时生成列取 order_id，唯一索引即保证唯一；
+  -- is_current=0 的历史记录生成列为 NULL，不受唯一约束影响
+  current_order_id INT GENERATED ALWAYS AS (
+    CASE WHEN is_current = 1 THEN order_id ELSE NULL END
+  ) STORED,
   CONSTRAINT fk_disp_order FOREIGN KEY (order_id) REFERENCES service_order(order_id),
   CONSTRAINT fk_disp_caregiver FOREIGN KEY (caregiver_id) REFERENCES caregiver(caregiver_id),
+  UNIQUE KEY uk_dispatch_one_current (current_order_id),
+  UNIQUE KEY uk_dispatch_id_caregiver (dispatch_id, caregiver_id),   -- 供 work_hour 的复合外键使用
   INDEX idx_disp_order (order_id, is_current),
   INDEX idx_disp_caregiver (caregiver_id)
 );
@@ -189,7 +196,10 @@ CREATE TABLE work_hour (
   valid_hours      DECIMAL(4,2) NOT NULL DEFAULT 0.00 COMMENT '有效工时(小时)',
   review_status    ENUM('自动认定','待人工复核','复核通过','复核驳回') NOT NULL DEFAULT '自动认定' COMMENT '工时认定状态',
   CONSTRAINT fk_wh_caregiver FOREIGN KEY (caregiver_id) REFERENCES caregiver(caregiver_id),
+  -- 复合外键：工时记录的护工必须与所属派单的护工一致（两个独立外键保证不了这一点）
   CONSTRAINT fk_wh_dispatch  FOREIGN KEY (dispatch_id)  REFERENCES dispatch(dispatch_id),
+  CONSTRAINT fk_wh_dispatch_caregiver FOREIGN KEY (dispatch_id, caregiver_id)
+      REFERENCES dispatch(dispatch_id, caregiver_id),
   CONSTRAINT chk_wh_time     CHECK (checkout_time IS NULL OR checkout_time >= checkin_time),
   CONSTRAINT chk_wh_hours    CHECK (valid_hours >= 0),
   INDEX idx_wh_caregiver_time (caregiver_id, checkin_time),
@@ -238,6 +248,7 @@ CREATE TABLE subsidy_claim (
   CONSTRAINT fk_claim_elder  FOREIGN KEY (elder_id)  REFERENCES elder(elder_id),
   CONSTRAINT fk_claim_policy FOREIGN KEY (policy_id) REFERENCES subsidy_policy(policy_id),
   CONSTRAINT uk_claim_no_dup UNIQUE (elder_id, policy_id, claim_period) COMMENT '同一老人同期同项目不得重复申报',
+  CONSTRAINT chk_claim_period CHECK (claim_period REGEXP '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   INDEX idx_claim_audit_pay (audit_status, pay_status),
   INDEX idx_claim_period (claim_period)
 );
