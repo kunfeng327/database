@@ -1015,11 +1015,11 @@ def line3_work_hours():
                c.longitude AS fence_lng, c.latitude AS fence_lat,
                c.service_radius_km AS fence_radius_km
           FROM work_hour wh
-          JOIN community c ON c.community_id = e.community_id
           JOIN caregiver cg ON cg.caregiver_id = wh.caregiver_id
           JOIN dispatch d ON d.dispatch_id = wh.dispatch_id
           JOIN service_order o ON o.order_id = d.order_id
           JOIN elder e ON e.elder_id = o.elder_id
+          JOIN community c ON c.community_id = e.community_id
           JOIN service_item si ON si.item_id = o.item_id
     """
     args = ()
@@ -1039,10 +1039,10 @@ def line3_pending_checkin():
                c.longitude AS fence_lng, c.latitude AS fence_lat,
                c.service_radius_km AS fence_radius_km
           FROM dispatch d
-          JOIN community c ON c.community_id = e.community_id
           JOIN caregiver cg ON cg.caregiver_id = d.caregiver_id
           JOIN service_order o ON o.order_id = d.order_id
           JOIN elder e ON e.elder_id = o.elder_id
+          JOIN community c ON c.community_id = e.community_id
           JOIN service_item si ON si.item_id = o.item_id
           LEFT JOIN work_hour wh ON wh.dispatch_id = d.dispatch_id
          WHERE d.is_current = 1
