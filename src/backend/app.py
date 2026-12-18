@@ -191,6 +191,10 @@ def hash_password(salt, password):
     return hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
 
 
+MAX_FAILED_ATTEMPTS = 5     # 连续失败次数阈值
+LOCK_MINUTES = 10           # 达到阈值后的锁定时长
+
+
 def login_required(roles=None):
     """接口级权限控制：必须已登录；声明 roles 时校验角色。"""
     def deco(fn):
@@ -212,30 +216,39 @@ def login():
     username, password = body.get("username", ""), body.get("password", "")
 
     def fn(cur):
-        cur.execute("SELECT * FROM sys_user WHERE username=%s", (username,))
+        """错误密码/锁定是需要提交的业务结果，因此用返回值表达，不能抛异常（会被事务回滚）。
+        FOR UPDATE 串行化同一账号的并发登录，避免多个失败请求读到旧计数而丢失更新。"""
+        cur.execute("SELECT * FROM sys_user WHERE username=%s FOR UPDATE", (username,))
         u = cur.fetchone()
-        generic_err = BizError("账号或密码错误")
         if not u or u["status"] != "启用":
-            raise generic_err
+            return {"ok": False, "message": "账号或密码错误"}
         if u["locked_until"] and u["locked_until"] > dt.datetime.now():
             remain = int((u["locked_until"] - dt.datetime.now()).total_seconds() // 60) + 1
-            raise BizError(f"连续失败次数过多，账号已锁定，请约 {remain} 分钟后再试")
+            return {"ok": False, "message": f"连续失败次数过多，账号已锁定，请约 {remain} 分钟后再试"}
         if hash_password(u["salt"], password) != u["password_hash"]:
-            fails = u["failed_attempts"] + 1
-            if fails >= 5:
-                cur.execute("""UPDATE sys_user SET failed_attempts=0,
-                               locked_until=NOW()+INTERVAL 10 MINUTE WHERE user_id=%s""", (u["user_id"],))
-                raise BizError("密码连续错误 5 次，账号锁定 10 分钟")
+            fails = (u["failed_attempts"] or 0) + 1
+            if fails >= MAX_FAILED_ATTEMPTS:
+                cur.execute("""UPDATE sys_user SET failed_attempts=%s,
+                               locked_until=NOW()+INTERVAL %s MINUTE WHERE user_id=%s""",
+                            (fails, LOCK_MINUTES, u["user_id"]))
+                return {"ok": False, "message": f"密码连续错误 {MAX_FAILED_ATTEMPTS} 次，账号锁定 {LOCK_MINUTES} 分钟"}
             cur.execute("UPDATE sys_user SET failed_attempts=%s WHERE user_id=%s", (fails, u["user_id"]))
-            raise generic_err
+            return {"ok": False, "message": "账号或密码错误"}
         cur.execute("""UPDATE sys_user SET failed_attempts=0, locked_until=NULL,
                        last_login=NOW() WHERE user_id=%s""", (u["user_id"],))
-        session.permanent = True
-        session.update({"uid": u["user_id"], "role": u["role"], "name": u["real_name"],
-                        "elder_id": u["elder_id"], "caregiver_id": u["caregiver_id"]})
-        return {"real_name": u["real_name"], "role": u["role"]}
+        # 只把最小身份信息放进会话
+        return {"ok": True, "user": {
+            "uid": u["user_id"], "role": u["role"], "name": u["real_name"],
+            "elder_id": u["elder_id"], "caregiver_id": u["caregiver_id"]}}
 
-    return jsonify({"ok": True, "data": run_in_transaction(fn)})
+    result = run_in_transaction(fn)   # 失败计数与锁定状态随事务提交
+    if not result["ok"]:
+        return jsonify({"ok": False, "msg": result["message"]}), 401
+    session.clear()                   # 登录成功先清旧会话，防会话固定
+    session.permanent = True
+    session.update(result["user"])
+    return jsonify({"ok": True, "data": {"real_name": result["user"]["name"],
+                                         "role": result["user"]["role"]}})
 
 
 @app.post("/api/logout")
