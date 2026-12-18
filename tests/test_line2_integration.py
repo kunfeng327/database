@@ -155,11 +155,11 @@ class Line2IntegrationTest(unittest.TestCase):
                                  LEFT JOIN service_order o
                                    ON o.order_id=d.order_id
                                   AND DATE(o.appoint_time)=s.work_date
-                                  AND s.shift=CASE WHEN TIME(o.appoint_time)<'12:00:00'
-                                                   THEN '上午' ELSE '下午' END
+                                  AND (s.shift='全天' OR s.shift=CASE WHEN TIME(o.appoint_time)<'12:00:00'
+                                                   THEN '上午' ELSE '下午' END)
                                 GROUP BY s.schedule_id, s.booked
                                HAVING s.booked <> COUNT(DISTINCT o.order_id)""")
-                self.assertEqual(cur.fetchall(), [])
+                self.assertEqual(list(cur.fetchall()), [])
         finally:
             conn.close()
 

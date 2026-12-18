@@ -30,10 +30,29 @@ def db_connection():
     return pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
 
 
+class CsrfAwareClient:
+    """与前端行为一致：登录后自动为写请求携带 X-CSRF-Token（CSRF 拦截本身由 test_session_security 覆盖）。"""
+
+    def __init__(self, client):
+        self._client = client
+        self.token = None
+
+    def post(self, url, **kwargs):
+        if self.token and url not in ("/api/login", "/api/logout"):
+            kwargs.setdefault("headers", {})["X-CSRF-Token"] = self.token
+        response = self._client.post(url, **kwargs)
+        if url == "/api/login" and response.status_code == 200:
+            self.token = response.get_json()["data"]["csrf_token"]
+        return response
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
 class Line5IntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.client = app.test_client()
+        cls.client = CsrfAwareClient(app.test_client())
 
     def login(self, username):
         response = self.client.post(
@@ -197,9 +216,27 @@ class Line5IntegrationTest(unittest.TestCase):
                 cur.execute(
                     "INSERT INTO dispatch (order_id, caregiver_id) VALUES (8,1)"
                 )
+                cur.execute(
+                    "SELECT booked FROM schedule WHERE caregiver_id=1"
+                    " AND work_date=DATE((SELECT appoint_time FROM service_order WHERE order_id=8))"
+                    " AND shift='上午'"
+                )
+                booked_after_insert = cur.fetchone()["booked"]
+                # 整改完成后同一护工可再次接单；清理测试派单，排班余量由 DELETE 触发器释放
+                cur.execute(
+                    "DELETE FROM dispatch WHERE order_id=8 AND caregiver_id=1"
+                )
+                cur.execute(
+                    "SELECT booked FROM schedule WHERE caregiver_id=1"
+                    " AND work_date=DATE((SELECT appoint_time FROM service_order WHERE order_id=8))"
+                    " AND shift='上午'"
+                )
+                booked_after_delete = cur.fetchone()["booked"]
             conn.commit()
         finally:
             conn.close()
+
+        self.assertEqual(booked_after_insert, booked_after_delete + 1)
 
 
 if __name__ == "__main__":

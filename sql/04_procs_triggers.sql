@@ -10,10 +10,12 @@ DROP TRIGGER IF EXISTS tr_dispatch_before_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_confirm;
 DROP TRIGGER IF EXISTS tr_dispatch_after_update;
+DROP TRIGGER IF EXISTS tr_dispatch_after_delete;
 DROP TRIGGER IF EXISTS tr_dispatch_check_item;
 DROP TRIGGER IF EXISTS tr_schedule_before_update;
 DROP TRIGGER IF EXISTS tr_work_hour_before_update;
 DROP TRIGGER IF EXISTS tr_vital_sign_before_insert;
+DROP TRIGGER IF EXISTS tr_vital_sign_before_update;
 DROP TRIGGER IF EXISTS tr_emergency_before_update;
 -- ---------------------------------------------------------------------
 -- 存储过程：评估到期自动暂停照护计划（任务书示例场景）
@@ -26,7 +28,8 @@ BEGIN
   JOIN (SELECT elder_id, MAX(expire_date) AS latest_expire
           FROM assessment GROUP BY elder_id) a
     ON a.elder_id = p.elder_id
-   SET p.status = '暂停'
+   SET p.status = '暂停',
+      p.pause_reason = '评估过期'
    WHERE p.status = '生效'
      AND a.latest_expire < CURDATE();
   SELECT ROW_COUNT() AS paused_plans;
@@ -52,11 +55,20 @@ BEGIN
   END IF;
 END$$
 
+-- 暂停原因兜底：任何写入口把计划改为暂停而未注明原因时记为「人工暂停」；
+-- 离开暂停状态（生效/结束）时清空原因，避免恢复后残留旧原因
+DELIMITER $$
 CREATE TRIGGER tr_care_plan_before_update
 BEFORE UPDATE ON care_plan
 FOR EACH ROW
 BEGIN
   DECLARE latest_expire DATE;
+  IF NEW.status = '暂停' AND OLD.status <> '暂停' AND NEW.pause_reason IS NULL THEN
+    SET NEW.pause_reason = '人工暂停';
+  END IF;
+  IF NEW.status <> '暂停' THEN
+    SET NEW.pause_reason = NULL;
+  END IF;
   IF NEW.status = '生效' THEN
     SELECT MAX(expire_date) INTO latest_expire
       FROM assessment WHERE elder_id = NEW.elder_id;
@@ -70,7 +82,7 @@ DELIMITER ;
 
 -- ---------------------------------------------------------------------
 -- 触发器1 派单前校验（BEFORE INSERT ON dispatch）：
---   ① 排班存在且有余量（已接单量 < 可接单量）
+--   ① 排班存在且有余量（已接单量 < 可接单量）；班次匹配规则见下方注释
 --   ② 护工在岗且证书在有效期内
 --   ③ 订单处于可派单状态
 -- 不满足则 SIGNAL 拒绝写入 —— 数据库层兜底，应用层漏检也拦得住
@@ -115,7 +127,9 @@ BEGIN
     JOIN service_order o ON o.order_id = NEW.order_id
    WHERE s.caregiver_id = NEW.caregiver_id
      AND s.work_date = DATE(o.appoint_time)
-     AND s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END)
+     -- 全天排班容量 = 上午+下午合计：上午订单匹配上午/全天，下午订单匹配下午/全天
+     AND (s.shift = '全天'
+          OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END))
    FOR UPDATE;
   IF v_booked IS NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '派单失败：该护工在订单预约日期当天没有开放排班';
@@ -150,7 +164,8 @@ BEGIN
    SET s.booked = s.booked + 1
    WHERE s.caregiver_id = NEW.caregiver_id
      AND s.work_date = DATE(o.appoint_time)
-     AND s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END);
+     AND (s.shift = '全天'
+          OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END));
 END$$
 
 -- ---------------------------------------------------------------------
@@ -167,7 +182,28 @@ BEGIN
        SET s.booked = GREATEST(s.booked - 1, 0)
      WHERE s.caregiver_id = OLD.caregiver_id
        AND s.work_date = DATE(o.appoint_time)
-       AND s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END);
+       AND (s.shift = '全天'
+            OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END));
+  END IF;
+END$$
+
+-- ---------------------------------------------------------------------
+-- 触发器2c 派单记录被删除后：释放其占用的排班余量
+--   没有 DELETE 触发器时，直接删除派单行会让 booked 永久虚增
+-- ---------------------------------------------------------------------
+DELIMITER $$
+CREATE TRIGGER tr_dispatch_after_delete
+AFTER DELETE ON dispatch
+FOR EACH ROW
+BEGIN
+  IF OLD.is_current = 1 THEN
+    UPDATE schedule s
+      JOIN service_order o ON o.order_id = OLD.order_id
+       SET s.booked = GREATEST(s.booked - 1, 0)
+     WHERE s.caregiver_id = OLD.caregiver_id
+       AND s.work_date = DATE(o.appoint_time)
+       AND (s.shift = '全天'
+            OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END));
   END IF;
 END$$
 
@@ -210,9 +246,37 @@ BEGIN
 END$$
 
 -- ---------------------------------------------------------------------
+-- 触发器4b 体征数据修改后同步异常标记（BEFORE UPDATE ON vital_sign）：
+--   仅当 metric_type / metric_value 发生变化时，按与 INSERT 触发器完全相同的阈值规则重算；
+--   只改采集时间、数据来源等字段时不动人工确认过的标记
+--   （阈值仅为当前 Demo 规则，不是临床诊断标准，真实业务需专业规则与人工复核）
+-- ---------------------------------------------------------------------
+DELIMITER $$
+CREATE TRIGGER tr_vital_sign_before_update
+BEFORE UPDATE ON vital_sign
+FOR EACH ROW
+BEGIN
+  IF NOT (OLD.metric_type <=> NEW.metric_type)
+     OR NOT (OLD.metric_value <=> NEW.metric_value) THEN
+    SET NEW.abnormal_flag = CASE NEW.metric_type
+      WHEN '收缩压' THEN IF(NEW.metric_value BETWEEN 90 AND 140, '正常', '待确认')
+      WHEN '舒张压' THEN IF(NEW.metric_value BETWEEN 60 AND 90,  '正常', '待确认')
+      WHEN '心率'   THEN IF(NEW.metric_value BETWEEN 60 AND 100, '正常', '待确认')
+      WHEN '血氧'   THEN IF(NEW.metric_value BETWEEN 95 AND 100, '正常', '待确认')
+      WHEN '体温'   THEN IF(NEW.metric_value BETWEEN 36.0 AND 37.3, '正常', '待确认')
+      WHEN '血糖'   THEN IF(NEW.metric_value BETWEEN 3.9 AND 6.1, '正常', '待确认')
+      ELSE '正常'
+    END;
+  END IF;
+END$$
+DELIMITER ;
+
+-- ---------------------------------------------------------------------
 -- 触发器5 应急事件自动升级（BEFORE UPDATE ON emergency）：
 --   待响应事件被更新（回填响应人/到场时间）时，若已超过该等级响应时限，
---   自动把等级升级一档（一般→紧急→危急）并打上 escalated 标记；危急不再升级
+--   自动把等级升级一档（一般→紧急→危急）并打上 escalated 标记，记录升级时间与升级前等级；
+--   危急不再升级。事件没有任何更新时本触发器不会触发，超时升级由定时任务
+--   jobs.escalate_overdue_emergencies 负责（每分钟扫描一次）
 -- ---------------------------------------------------------------------
 DELIMITER $$
 CREATE TRIGGER tr_emergency_before_update
@@ -229,8 +293,10 @@ BEGIN
   -- 超时未响应 → 自动升级上报
   IF OLD.status = '待响应' AND v_elapsed > v_deadline AND OLD.event_level <> '危急' THEN
     SET v_next = CASE OLD.event_level WHEN '一般' THEN '紧急' ELSE '危急' END;
-    SET NEW.event_level = v_next;
-    SET NEW.escalated   = 1;
+    SET NEW.event_level   = v_next;
+    SET NEW.escalated     = 1;
+    SET NEW.escalated_at  = NOW();
+    SET NEW.escalated_from = OLD.event_level;
   END IF;
 
   -- 回填响应人 → 状态推进为已响应
@@ -379,20 +445,88 @@ DELIMITER ;
 
 -- ---------------------------------------------------------------------
 -- 触发器：抽查评分回写护工评分（对应任务书 2.1.5「抽查结果与护工评分挂钩」）
---   规则：抽查录入评分（0-100）时，按 1:20 折算到护工评分（0-5），保留 1 位小数
+--   规则：护工评分 = 累计抽查均分 / 20，保留 1 位小数（0-100 分制折算到 0-5）
+--   实现方式：每次抽查记录新增 / 修改 / 删除后，按质检明细「整体重新聚合」该护工的
+--   rating_cnt、rating_sum、rating，不在各分支里做容易漏加减的增量计算。
+--   · INSERT            → 重算 NEW.caregiver_id
+--   · UPDATE            → 重算 OLD.caregiver_id；归属护工变化时再重算 NEW.caregiver_id
+--   · DELETE            → 重算 OLD.caregiver_id
+--   无有效评分时（rating_cnt = 0）：rating_sum = 0、rating_cnt = 0，rating 保留档案当前值
+--   （种子里的初始评分），不置 NULL 也不强行改写——rating 列为 NOT NULL。
+--   阈值与口径仅为课程 Demo 规则。
 -- ---------------------------------------------------------------------
 DELIMITER $$
+
+-- ---------------------------------------------------------------------
+-- 触发器：质检记录与订单一致性（BEFORE INSERT / UPDATE ON quality_inspection）
+--   关联了订单的质检记录，其护工必须是该订单的当前派单护工；
+--   两个独立外键只能保证各自存在，保证不了二者匹配
+-- ---------------------------------------------------------------------
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_insert$$
+CREATE TRIGGER tr_inspection_consistency_before_insert
+BEFORE INSERT ON quality_inspection
+FOR EACH ROW
+BEGIN
+  DECLARE v_current_caregiver INT;
+  IF NEW.order_id IS NOT NULL THEN
+    SELECT caregiver_id INTO v_current_caregiver
+      FROM dispatch WHERE order_id = NEW.order_id AND is_current = 1;
+    IF v_current_caregiver IS NULL THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：该订单没有当前派单记录，无法关联护工';
+    END IF;
+    IF NEW.caregiver_id IS NULL OR NEW.caregiver_id <> v_current_caregiver THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：质检护工与订单当前派单护工不一致';
+    END IF;
+  END IF;
+END$$
+
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_update$$
+CREATE TRIGGER tr_inspection_consistency_before_update
+BEFORE UPDATE ON quality_inspection
+FOR EACH ROW
+BEGIN
+  DECLARE v_current_caregiver INT;
+  IF NEW.order_id IS NOT NULL THEN
+    SELECT caregiver_id INTO v_current_caregiver
+      FROM dispatch WHERE order_id = NEW.order_id AND is_current = 1;
+    IF v_current_caregiver IS NULL THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：该订单没有当前派单记录，无法关联护工';
+    END IF;
+    IF NEW.caregiver_id IS NULL OR NEW.caregiver_id <> v_current_caregiver THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = '质检失败：质检护工与订单当前派单护工不一致';
+    END IF;
+  END IF;
+END$$
+
+-- 被下面三个触发器共用的重算逻辑：按护工编号整体重算评分汇总
+DROP PROCEDURE IF EXISTS sp_recalc_caregiver_rating$$
+CREATE PROCEDURE sp_recalc_caregiver_rating(IN p_caregiver_id INT)
+BEGIN
+  DECLARE v_cnt INT DEFAULT 0;
+  DECLARE v_sum INT DEFAULT 0;
+  SELECT COUNT(qi.score), COALESCE(SUM(qi.score), 0)
+    INTO v_cnt, v_sum
+    FROM quality_inspection qi
+   WHERE qi.caregiver_id = p_caregiver_id
+     AND qi.score IS NOT NULL;
+  UPDATE caregiver cg
+     SET cg.rating_cnt = v_cnt,
+         cg.rating_sum = v_sum,
+         cg.rating = IF(v_cnt > 0, ROUND(v_sum / v_cnt / 20, 1), cg.rating)
+   WHERE cg.caregiver_id = p_caregiver_id;
+END$$
+
 DROP TRIGGER IF EXISTS tr_inspection_after_insert$$
 CREATE TRIGGER tr_inspection_after_insert
 AFTER INSERT ON quality_inspection
 FOR EACH ROW
 BEGIN
-  IF NEW.score IS NOT NULL AND NEW.caregiver_id IS NOT NULL THEN
-    UPDATE caregiver cg
-       SET cg.rating = ROUND((cg.rating_sum + NEW.score) / (cg.rating_cnt + 1) / 20, 1),
-           cg.rating_sum = cg.rating_sum + NEW.score,
-           cg.rating_cnt = cg.rating_cnt + 1
-     WHERE cg.caregiver_id = NEW.caregiver_id;
+  IF NEW.caregiver_id IS NOT NULL THEN
+    CALL sp_recalc_caregiver_rating(NEW.caregiver_id);
   END IF;
 END$$
 
@@ -401,12 +535,22 @@ CREATE TRIGGER tr_inspection_after_update
 AFTER UPDATE ON quality_inspection
 FOR EACH ROW
 BEGIN
-  IF NEW.score IS NOT NULL AND OLD.score IS NULL AND NEW.caregiver_id IS NOT NULL THEN
-    UPDATE caregiver cg
-       SET cg.rating = ROUND((cg.rating_sum + NEW.score) / (cg.rating_cnt + 1) / 20, 1),
-           cg.rating_sum = cg.rating_sum + NEW.score,
-           cg.rating_cnt = cg.rating_cnt + 1
-     WHERE cg.caregiver_id = NEW.caregiver_id;
+  IF OLD.caregiver_id IS NOT NULL THEN
+    CALL sp_recalc_caregiver_rating(OLD.caregiver_id);
+  END IF;
+  IF NEW.caregiver_id IS NOT NULL
+     AND NOT (OLD.caregiver_id <=> NEW.caregiver_id) THEN
+    CALL sp_recalc_caregiver_rating(NEW.caregiver_id);
+  END IF;
+END$$
+
+DROP TRIGGER IF EXISTS tr_inspection_after_delete$$
+CREATE TRIGGER tr_inspection_after_delete
+AFTER DELETE ON quality_inspection
+FOR EACH ROW
+BEGIN
+  IF OLD.caregiver_id IS NOT NULL THEN
+    CALL sp_recalc_caregiver_rating(OLD.caregiver_id);
   END IF;
 END$$
 DELIMITER ;

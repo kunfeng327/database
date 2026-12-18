@@ -14,8 +14,11 @@
 import datetime as dt
 import decimal
 import hashlib
+import hmac
+import logging
 import os
-import re
+import secrets
+import sys
 import threading
 from functools import wraps
 from pathlib import Path
@@ -23,11 +26,20 @@ from pathlib import Path
 import pymysql
 from flask import Flask, jsonify, request, send_file, send_from_directory, session
 
-from db import DB_CONFIG
+from access import (
+    PermissionDenied,
+    load_user,
+    mask_elder_detail,
+    require_elder_access,
+    visible_elder_condition_for,
+)
+from db import DB_CONFIG, local_config_value
+from jobs import EscalationJob, escalate_overdue_emergencies
 from care_plan_dao import (
     CarePlanError,
     PACKAGE_NAMES,
     create_care_plan,
+    get_care_plan,
     list_care_plans,
     update_care_plan,
 )
@@ -41,9 +53,13 @@ from elder_dao import (
 )
 from line5_dao import (
     Line5Error,
+    calculate_amount,
+    claim_quantity,
     claim_orders_for,
     complete_inspection,
     create_manual_inspection,
+    parse_claim_period,
+    policy_covers_period,
     sample_completed_orders,
     split_claimable_orders,
     submit_rectification,
@@ -58,12 +74,71 @@ from order_dao import (
     recommend_caregivers,
     reassign_dispatch,
 )
-from line3_dao import Line3DAO
+from line3_dao import (
+    Line3DAO,
+    Line3Error,
+    Line3PermissionDenied,
+    checkin_work_hour,
+    checkout_work_hour,
+)
+
+# ------------------------------------------------------------------ Session 与 Cookie 安全
+MAX_FAILED_ATTEMPTS = 5     # 连续失败次数阈值
+LOCK_MINUTES = 10           # 达到阈值后的锁定时长
+MIN_SECRET_KEY_LEN = 32
+SESSION_MINUTES = 30
+
+
+def load_session_config():
+    """Session 配置。密钥只允许来自环境变量 APP_SECRET_KEY 或本机 config_local.py（不提交仓库）。
+
+    Flask 默认 Session 是客户端签名 Cookie：密钥一旦可预测就可伪造会话，
+    所以不再提供内置默认密钥，缺失或过短时直接拒绝启动。
+    例外：在 pytest 下导入时使用进程内随机密钥，仅为让测试能导入应用。
+    """
+    app_env = os.environ.get("APP_ENV", "development")
+    secret = (os.environ.get("APP_SECRET_KEY")
+              or local_config_value("APP_SECRET_KEY") or "")
+    if not secret:
+        if "pytest" in sys.modules:
+            secret = secrets.token_hex(32)
+        else:
+            raise RuntimeError(
+                "未配置 APP_SECRET_KEY：请设置环境变量（不少于 32 个字符的随机串，"
+                "可用 python -c \"import secrets; print(secrets.token_hex(32))\" 生成），"
+                "或在 src/backend/config_local.py 中写入 APP_SECRET_KEY = \"...\"")
+    if len(secret) < MIN_SECRET_KEY_LEN:
+        raise RuntimeError(f"APP_SECRET_KEY 强度不足：长度须不少于 {MIN_SECRET_KEY_LEN} 个字符")
+    return {
+        "SECRET_KEY": secret,
+        "PERMANENT_SESSION_LIFETIME": dt.timedelta(minutes=SESSION_MINUTES),  # 会话超时
+        "SESSION_COOKIE_HTTPONLY": True,        # 脚本不可读
+        "SESSION_COOKIE_SAMESITE": "Lax",       # 跨站不携带会话 Cookie
+        "SESSION_COOKIE_SECURE": app_env == "production",  # 生产仅 HTTPS 传输；本机 http 演示关闭
+    }
+
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("APP_SECRET_KEY", "elder-care-demo-key-2026")
-app.config["PERMANENT_SESSION_LIFETIME"] = dt.timedelta(minutes=30)  # 会话超时
-app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config.update(load_session_config())
+
+CSRF_EXEMPT = {"/api/login", "/api/logout"}   # 登录前无会话；登出最多被强制下线
+
+
+@app.before_request
+def enforce_csrf():
+    """Cookie 会话的写接口必须带 X-CSRF-Token（与会话中的令牌比对），防跨站伪造请求。"""
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    if not request.path.startswith("/api/") or request.path in CSRF_EXEMPT:
+        return None
+    if not session.get("uid"):          # 未登录交给 login_required 返回 401
+        return None
+    token = request.headers.get("X-CSRF-Token", "")
+    if not token or not hmac.compare_digest(token, session.get("csrf_token", "")):
+        return jsonify({"ok": False, "msg": "请求校验失败（CSRF Token 缺失或不匹配），请刷新页面后重试"}), 403
+    return None
+
+
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
 FRONTEND_DIR = FRONTEND.parent          # 前端资源根目录（css / js 与 index.html 同级）
 _expired_plans_checked_on = None
@@ -159,6 +234,19 @@ def handle_biz(e):
     return jsonify({"ok": False, "msg": str(e)}), 400
 
 
+@app.errorhandler(PermissionDenied)
+def handle_permission_denied(e):
+    return jsonify({"ok": False, "msg": str(e)}), 403
+
+
+def current_user(cur):
+    """按会话 uid 读取用户与授权范围（范围以数据库为准，改动即时生效）。"""
+    user = load_user(cur, session.get("uid"))
+    if not user:
+        raise PermissionDenied("账号不存在或已停用，请重新登录")
+    return user
+
+
 @app.errorhandler(Line5Error)
 def handle_line5(e):
     return jsonify({"ok": False, "msg": str(e)}), 400
@@ -176,6 +264,16 @@ def handle_elder_error(e):
 
 @app.errorhandler(CarePlanError)
 def handle_care_plan_error(e):
+    return jsonify({"ok": False, "msg": str(e)}), 400
+
+
+@app.errorhandler(Line3PermissionDenied)
+def handle_line3_forbidden(e):
+    return jsonify({"ok": False, "msg": str(e)}), 403
+
+
+@app.errorhandler(Line3Error)
+def handle_line3_error(e):
     return jsonify({"ok": False, "msg": str(e)}), 400
 
 
@@ -212,30 +310,42 @@ def login():
     username, password = body.get("username", ""), body.get("password", "")
 
     def fn(cur):
-        cur.execute("SELECT * FROM sys_user WHERE username=%s", (username,))
+        """错误密码/锁定是需要提交的业务结果，因此用返回值表达，不能抛异常（会被事务回滚）。
+        FOR UPDATE 串行化同一账号的并发登录，避免多个失败请求读到旧计数而丢失更新。"""
+        cur.execute("SELECT * FROM sys_user WHERE username=%s FOR UPDATE", (username,))
         u = cur.fetchone()
-        generic_err = BizError("账号或密码错误")
         if not u or u["status"] != "启用":
-            raise generic_err
+            return {"ok": False, "message": "账号或密码错误"}
         if u["locked_until"] and u["locked_until"] > dt.datetime.now():
             remain = int((u["locked_until"] - dt.datetime.now()).total_seconds() // 60) + 1
-            raise BizError(f"连续失败次数过多，账号已锁定，请约 {remain} 分钟后再试")
+            return {"ok": False, "message": f"连续失败次数过多，账号已锁定，请约 {remain} 分钟后再试"}
         if hash_password(u["salt"], password) != u["password_hash"]:
-            fails = u["failed_attempts"] + 1
-            if fails >= 5:
-                cur.execute("""UPDATE sys_user SET failed_attempts=0,
-                               locked_until=NOW()+INTERVAL 10 MINUTE WHERE user_id=%s""", (u["user_id"],))
-                raise BizError("密码连续错误 5 次，账号锁定 10 分钟")
+            fails = (u["failed_attempts"] or 0) + 1
+            if fails >= MAX_FAILED_ATTEMPTS:
+                cur.execute("""UPDATE sys_user SET failed_attempts=%s,
+                               locked_until=NOW()+INTERVAL %s MINUTE WHERE user_id=%s""",
+                            (fails, LOCK_MINUTES, u["user_id"]))
+                return {"ok": False, "message": f"密码连续错误 {MAX_FAILED_ATTEMPTS} 次，账号锁定 {LOCK_MINUTES} 分钟"}
             cur.execute("UPDATE sys_user SET failed_attempts=%s WHERE user_id=%s", (fails, u["user_id"]))
-            raise generic_err
+            return {"ok": False, "message": "账号或密码错误"}
         cur.execute("""UPDATE sys_user SET failed_attempts=0, locked_until=NULL,
                        last_login=NOW() WHERE user_id=%s""", (u["user_id"],))
-        session.permanent = True
-        session.update({"uid": u["user_id"], "role": u["role"], "name": u["real_name"],
-                        "elder_id": u["elder_id"], "caregiver_id": u["caregiver_id"]})
-        return {"real_name": u["real_name"], "role": u["role"]}
+        # 只把最小身份信息放进会话
+        return {"ok": True, "user": {
+            "uid": u["user_id"], "role": u["role"], "name": u["real_name"],
+            "elder_id": u["elder_id"], "caregiver_id": u["caregiver_id"]}}
 
-    return jsonify({"ok": True, "data": run_in_transaction(fn)})
+    result = run_in_transaction(fn)   # 失败计数与锁定状态随事务提交
+    if not result["ok"]:
+        return jsonify({"ok": False, "msg": result["message"]}), 401
+    session.clear()                   # 登录成功先清旧会话，防会话固定
+    session.permanent = True
+    session.update(result["user"])
+    csrf_token = secrets.token_hex(32)   # 写接口需通过 X-CSRF-Token 回传
+    session["csrf_token"] = csrf_token
+    return jsonify({"ok": True, "data": {"real_name": result["user"]["name"],
+                                         "role": result["user"]["role"],
+                                         "csrf_token": csrf_token}})
 
 
 @app.post("/api/logout")
@@ -250,7 +360,8 @@ def me():
         return jsonify({"ok": False, "msg": "未登录"}), 401
     return jsonify({"ok": True, "data": {
         "name": session["name"], "role": session["role"],
-        "elder_id": session.get("elder_id"), "caregiver_id": session.get("caregiver_id")}})
+        "elder_id": session.get("elder_id"), "caregiver_id": session.get("caregiver_id"),
+        "csrf_token": session.get("csrf_token")}})   # 前端写请求放在 X-CSRF-Token 请求头
 
 
 # ------------------------------------------------------------------ 页面
@@ -316,21 +427,31 @@ def stats():
 @app.get("/api/elders")
 @login_required()
 def elders():
-    sql = "SELECT * FROM v_elder_assessment_plan"
-    args = ()
-    if session["role"] == "家属":
-        sql += " WHERE elder_id=%s"
-        args = (session["elder_id"],)
-    return jsonify({"ok": True, "data": query_all(sql + " ORDER BY elder_id", args)})
+    def fn(cur):
+        user = current_user(cur)
+        cond, args = visible_elder_condition_for(user, "e.elder_id")
+        cur.execute(
+            f"SELECT e.* FROM v_elder_assessment_plan e WHERE {cond} ORDER BY e.elder_id", args)
+        return cur.fetchall()
+
+    return jsonify({"ok": True, "data": [jsonable(r) for r in run_in_transaction(fn)]})
 
 
 @app.get("/api/elder-reports/unassessed-solitary")
 @login_required(roles=("社区管理员",))
 def unassessed_solitary_report():
-    rows = run_in_transaction(
-        lambda cur: [jsonable(row) for row in list_unassessed_solitary(cur)]
-    )
-    return jsonify({"ok": True, "data": rows})
+    def fn(cur):
+        rows = list_unassessed_solitary(cur)
+        cond, args = visible_elder_condition_for(current_user(cur), "v.elder_id")
+        if cond != "1=1":     # 仅绑定了管辖社区的账号需要过滤
+            cur.execute(
+                f"SELECT v.* FROM v_unassessed_solitary v WHERE {cond} ORDER BY v.community, v.elder_id",
+                args)
+            rows = cur.fetchall()
+        return rows
+
+    rows = run_in_transaction(fn)
+    return jsonify({"ok": True, "data": [jsonable(row) for row in rows]})
 
 
 @app.get("/api/elder-reports/community-distribution")
@@ -352,17 +473,25 @@ def communities():
 @app.get("/api/elders/<int:elder_id>/detail")
 @login_required()
 def elder_detail(elder_id):
-    if session["role"] == "家属" and elder_id != session["elder_id"]:
-        return jsonify({"ok": False, "msg": "无权限：只能查看自家老人档案"}), 403
-    row = query_all(
-        """SELECT elder_id, name, id_card, birth_date, gender, address, community_id,
-                  guardian_name, guardian_phone, special_tag, status
-           FROM elder WHERE elder_id=%s""",
-        (elder_id,),
-    )
-    if not row:
+    def fn(cur):
+        user = current_user(cur)
+        cur.execute(
+            """SELECT elder_id, name, id_card, birth_date, gender, address, community_id,
+                      guardian_name, guardian_phone, special_tag, status
+               FROM elder WHERE elder_id=%s""",
+            (elder_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        # 先判存在（404）再判授权（403）；敏感字段按角色脱敏
+        require_elder_access(cur, user, elder_id)
+        return jsonable(mask_elder_detail(row, user["role"]))
+
+    row = run_in_transaction(fn)
+    if row is None:
         return jsonify({"ok": False, "msg": "老人档案不存在"}), 404
-    return jsonify({"ok": True, "data": row[0]})
+    return jsonify({"ok": True, "data": row})
 
 
 @app.post("/api/elders")
@@ -382,6 +511,7 @@ def elder_update(elder_id):
     body = request.get_json(force=True)
 
     def fn(cur):
+        require_elder_access(cur, current_user(cur), elder_id)
         return dao_update_elder(cur, elder_id, body)
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})
@@ -391,10 +521,11 @@ def elder_update(elder_id):
 @app.get("/api/care-plans")
 @login_required()
 def care_plans():
-    elder_id = session["elder_id"] if session["role"] == "家属" else None
-    return jsonify({"ok": True, "data": run_in_transaction(
-        lambda cur: [jsonable(row) for row in list_care_plans(cur, elder_id)]
-    )})
+    def fn(cur):
+        cond, args = visible_elder_condition_for(current_user(cur), "p.elder_id")
+        return list_care_plans(cur, scope=(cond, args))
+
+    return jsonify({"ok": True, "data": [jsonable(r) for r in run_in_transaction(fn)]})
 
 
 @app.get("/api/care-plans/caregivers")
@@ -417,32 +548,44 @@ def care_plan_packages():
 @login_required(roles=("社区管理员",))
 def care_plan_create():
     body = request.get_json(force=True)
-    return jsonify({"ok": True, "data": run_in_transaction(
-        lambda cur: create_care_plan(cur, body)
-    )})
+    def fn(cur):
+        user = current_user(cur)
+        require_elder_access(cur, user, int(body.get("elder_id", 0) or 0))
+        return create_care_plan(cur, body)
+
+    return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
 
 @app.patch("/api/care-plans/<int:plan_id>")
 @login_required(roles=("社区管理员",))
 def care_plan_update(plan_id):
     body = request.get_json(force=True)
-    return jsonify({"ok": True, "data": run_in_transaction(
-        lambda cur: update_care_plan(cur, plan_id, body)
-    )})
+
+    def fn(cur):
+        user = current_user(cur)
+        require_elder_access(cur, user, get_care_plan(cur, plan_id)["elder_id"])
+        if "elder_id" in body:
+            require_elder_access(cur, user, int(body["elder_id"]))
+        return update_care_plan(cur, plan_id, body)
+
+    return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
 
 # ------------------------------------------------------------------ 能力评估
 @app.get("/api/elders/<int:elder_id>/assessments")
 @login_required()
 def elder_assessments(elder_id):
-    """评估历史：家属只能查自家老人；含过期标志与剩余天数（复评提醒）。"""
-    if session["role"] == "家属" and elder_id != session["elder_id"]:
-        return jsonify({"ok": False, "msg": "无权限：只能查看自家老人的评估记录"}), 403
-    return jsonify({"ok": True, "data": query_all("""
-        SELECT a.scale, a.score, a.ability_level, a.assessor, a.assess_date, a.expire_date,
-               (a.expire_date < CURDATE()) AS expired,
-               DATEDIFF(a.expire_date, CURDATE()) AS days_left
-        FROM assessment a WHERE a.elder_id=%s ORDER BY a.assessment_id DESC""", elder_id)})
+    """评估历史：只能查授权范围内老人的记录；含过期标志与剩余天数（复评提醒）。"""
+    def fn(cur):
+        require_elder_access(cur, current_user(cur), elder_id)
+        cur.execute("""
+            SELECT a.scale, a.score, a.ability_level, a.assessor, a.assess_date, a.expire_date,
+                   (a.expire_date < CURDATE()) AS expired,
+                   DATEDIFF(a.expire_date, CURDATE()) AS days_left
+            FROM assessment a WHERE a.elder_id=%s ORDER BY a.assessment_id DESC""", (elder_id,))
+        return cur.fetchall()
+
+    return jsonify({"ok": True, "data": [jsonable(r) for r in run_in_transaction(fn)]})
 
 
 @app.post("/api/elders/<int:elder_id>/assessments")
@@ -455,8 +598,10 @@ def create_assessment(elder_id):
     scale, score = body.get("scale", "ADL"), body["score"]
 
     def fn(cur):
+        user = current_user(cur)
+        require_elder_access(cur, user, elder_id)
         return dao_record_assessment(
-            cur, elder_id, {"scale": scale, "score": score}, session["name"])
+            cur, elder_id, {"scale": scale, "score": score}, user["name"])
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
@@ -465,9 +610,15 @@ def create_assessment(elder_id):
 @app.get("/api/orders")
 @login_required()
 def orders():
-    """家属只见自家老人订单；护工只见派给自己的订单；其余角色看全部。"""
-    rows = run_in_transaction(lambda cur: dao_list_orders(
-        cur, session["role"], session.get("elder_id"), session.get("caregiver_id")))
+    """家属只见自家老人订单；护工只见派给自己的订单；管理角色按授权范围（未绑定范围则全部）。"""
+    def fn(cur):
+        user = current_user(cur)
+        cond, args = visible_elder_condition_for(user, "o.elder_id")
+        scope = None if cond == "1=1" else (cond, args)
+        return dao_list_orders(cur, user["role"], user.get("elder_id"),
+                               user.get("caregiver_id"), scope)
+
+    rows = run_in_transaction(fn)
     return jsonify({"ok": True, "data": [jsonable(r) for r in rows]})
 
 
@@ -486,6 +637,8 @@ def create_order():
     if session["role"] == "家属" and channel not in ("家属端",):
         channel = "家属端"
     def fn(cur):
+        if session["role"] == "社区管理员":      # 社区代下单也要在授权范围内
+            require_elder_access(cur, current_user(cur), int(elder_id))
         return dao_create_order(cur, elder_id, item_id, appoint_time, channel, session["role"])
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})
@@ -528,6 +681,43 @@ def reassign(dispatch_id):
 
 
 # ------------------------------------------------------------------ 补贴
+def load_claim_elder(cur, elder_id):
+    cur.execute("""SELECT e.elder_id, e.name, e.status, e.special_tag,
+                          c.name AS community, c.district
+                     FROM elder e
+                     JOIN community c ON c.community_id = e.community_id
+                    WHERE e.elder_id=%s""", (elder_id,))
+    elder = cur.fetchone()
+    if not elder:
+        raise BizError("老人档案不存在")
+    elder["tags"] = [t.strip() for t in (elder["special_tag"] or "").split(",") if t.strip()]
+    return elder
+
+
+def evaluate_policy_for_claim(cur, elder, policy, period, already_claimed):
+    """可申报政策列表与创建申报共用：政策有效期（按账期）、订单工时、防重、金额。
+
+    返回 block_reason=None 表示可申报，此时 amount 为按计价单位算出的 Decimal 金额。
+    """
+    start, next_start = parse_claim_period(period)
+    if not policy_covers_period(policy, start, next_start):
+        reason = f"该账期不在政策有效期内（{policy['effective_from']} 至 {policy['effective_to']}）"
+    elif already_claimed:
+        reason = "该老人在本账期已申报这项补贴"
+    else:
+        rows = claim_orders_for(cur, elder["elder_id"], policy["item_id"], period)
+        orders, invalid_orders = split_claimable_orders(rows)
+        if not rows:
+            reason = "该账期内没有符合条件的已完成订单，缺少记录不予申报"
+        elif invalid_orders:
+            reason = "以下订单缺少有效工时记录，暂不能申报：" + "、".join(invalid_orders)
+        else:
+            return {"orders": orders, "block_reason": None,
+                    "amount": calculate_amount(policy["item_unit"], policy["standard"], rows),
+                    "quantity": claim_quantity(policy["item_unit"], rows)}
+    return {"orders": [], "block_reason": reason, "amount": None, "quantity": decimal.Decimal("0")}
+
+
 @app.get("/api/subsidy/policies")
 @login_required(roles=("家属", "社区管理员", "监管人员"))
 def policies():
@@ -552,24 +742,19 @@ def eligible_policies():
     period = (request.args.get("period") or "").strip()
     if not elder_id:
         return jsonify({"ok": False, "msg": "请先选择老人"}), 400
-    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period):
-        return jsonify({"ok": False, "msg": "账期格式应为 YYYY-MM"}), 400
+    try:
+        parse_claim_period(period)
+    except Line5Error as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), 400
 
     def fn(cur):
-        cur.execute("""SELECT e.elder_id, e.name, e.status, e.special_tag,
-                              c.name AS community, c.district
-                         FROM elder e
-                         JOIN community c ON c.community_id = e.community_id
-                        WHERE e.elder_id=%s""", (elder_id,))
-        elder = cur.fetchone()
-        if not elder:
-            raise BizError("老人档案不存在")
+        elder = load_claim_elder(cur, elder_id)
 
-        tags = [t.strip() for t in (elder["special_tag"] or "").split(",") if t.strip()]
+        # 列表与创建申报共用同一套校验；政策是否适用按「账期」判断，而不是按今天判断
         cur.execute("""SELECT p.policy_id, p.district, p.target_type, p.item_id,
-                              p.standard, si.name AS item_name
+                              p.standard, p.effective_from, p.effective_to, si.name AS item_name,
+                              si.unit AS item_unit
                          FROM subsidy_policy p JOIN service_item si ON si.item_id=p.item_id
-                        WHERE CURDATE() BETWEEN p.effective_from AND p.effective_to
                         ORDER BY p.policy_id""")
         policies = cur.fetchall()
 
@@ -579,30 +764,23 @@ def eligible_policies():
 
         candidates, excluded_count = [], 0
         for policy in policies:
-            if policy["district"] != elder["district"] or policy["target_type"] not in tags:
+            if policy["district"] != elder["district"] or policy["target_type"] not in elder["tags"]:
                 excluded_count += 1
                 continue
-            rows = claim_orders_for(cur, elder_id, policy["item_id"], period)
-            orders, invalid_orders = split_claimable_orders(rows)
-            already_claimed = policy["policy_id"] in claimed_policy_ids
-            if already_claimed:
-                reason = "本账期已申报该项"
-            elif not rows:
-                reason = "本账期无该项已完成订单"
-            elif invalid_orders:
-                reason = "订单 " + "、".join(invalid_orders) + " 缺少有效工时记录"
-            else:
-                reason = None
+            verdict = evaluate_policy_for_claim(cur, elder, policy, period, policy["policy_id"] in claimed_policy_ids)
             candidates.append({
                 "policy_id": policy["policy_id"],
                 "district": policy["district"],
                 "target_type": policy["target_type"],
                 "item_name": policy["item_name"],
                 "standard": float(policy["standard"]),
-                "claimable": reason is None,
-                "block_reason": reason,
-                "order_count": len(orders),
-                "order_ids": orders,
+                "unit": policy["item_unit"],                       # 计价单位：次 / 小时
+                "quantity": float(verdict["quantity"]),            # 按单位汇总的数量
+                "amount": None if verdict["amount"] is None else float(verdict["amount"]),
+                "claimable": verdict["block_reason"] is None,
+                "block_reason": verdict["block_reason"],
+                "order_count": len(verdict["orders"]),
+                "order_ids": verdict["orders"],
             })
 
         return {
@@ -637,48 +815,46 @@ def claims():
 @app.post("/api/subsidy/claims")
 @login_required(roles=("社区管理员",))
 def create_claim():
-    """补贴申报：对象类别匹配 + 只统计账期内已完成订单 + 唯一约束防重复申报。"""
+    """补贴申报：后端重新校验对象类别、政策有效期（按账期）与订单工时，金额按计价单位计算。"""
     body = request.get_json(force=True)
-    elder_id, policy_id, period = body["elder_id"], body["policy_id"], body["claim_period"]
+    elder_id, policy_id = int(body["elder_id"]), int(body["policy_id"])
+    period = str(body.get("claim_period") or "").strip()
 
     def fn(cur):
-        cur.execute("""SELECT c.district, e.special_tag FROM elder e
-                        JOIN community c ON c.community_id = e.community_id
-                       WHERE e.elder_id=%s""", (elder_id,))
-        elder = cur.fetchone()
-        if not elder:
-            raise BizError("老人档案不存在")
-        cur.execute("""SELECT p.target_type, p.item_id, p.standard, p.district FROM subsidy_policy p
+        elder = load_claim_elder(cur, elder_id)
+        start, next_start = parse_claim_period(period)
+        cur.execute("""SELECT p.policy_id, p.target_type, p.item_id, p.standard, p.district,
+                              p.effective_from, p.effective_to, si.unit AS item_unit
+                         FROM subsidy_policy p JOIN service_item si ON si.item_id=p.item_id
                         WHERE p.policy_id=%s""", (policy_id,))
         policy = cur.fetchone()
         if not policy:
-            raise BizError("政策不存在或已失效")
+            raise BizError("政策不存在")
         if policy["district"] != elder["district"]:
             raise BizError(f"政策适用区县为「{policy['district']}」，该老人所属区县为「{elder['district']}」")
-        tags = elder["special_tag"] or ""
-        if policy["target_type"] not in [t.strip() for t in tags.split(",") if t.strip()]:
-            raise BizError(f"该老人标签（{tags or '无'}）不符合政策的对象类别「{policy['target_type']}」")
-
-        rows = claim_orders_for(cur, elder_id, policy["item_id"], period)
-        if not rows:
-            raise BizError("该账期内没有符合条件的已完成订单，缺少记录不予申报")
-        orders, invalid_orders = split_claimable_orders(rows)
-        if invalid_orders:
+        if policy["target_type"] not in elder["tags"]:
+            raise BizError(f"该老人标签（{elder['special_tag'] or '无'}）不符合政策的对象类别「{policy['target_type']}」")
+        if not policy_covers_period(policy, start, next_start):
             raise BizError(
-                "以下订单缺少有效工时记录，暂不能申报："
-                + "、".join(invalid_orders)
-            )
+                f"该账期不在政策有效期内（{policy['effective_from']} 至 {policy['effective_to']}），不能申报")
 
-        amount = round(len(orders) * float(policy["standard"]), 2)
-        cur.execute("""INSERT INTO subsidy_claim (elder_id, policy_id, claim_period, amount)
-                       VALUES (%s,%s,%s,%s)""",
-                    (elder_id, policy_id, period, amount))
+        verdict = evaluate_policy_for_claim(cur, elder, policy, period, already_claimed=False)
+        if verdict["block_reason"]:
+            raise BizError(verdict["block_reason"])
+        orders, amount = verdict["orders"], verdict["amount"]
+
+        try:
+            cur.execute("""INSERT INTO subsidy_claim (elder_id, policy_id, claim_period, amount)
+                           VALUES (%s,%s,%s,%s)""",
+                        (elder_id, policy_id, period, amount))
+        except pymysql.err.IntegrityError:
+            raise BizError("该老人在本账期已申报这项补贴，不能重复申报") from None
         claim_id = cur.lastrowid
         cur.executemany(
             "INSERT INTO subsidy_claim_order (claim_id, order_id) VALUES (%s, %s)",
             [(claim_id, oid) for oid in orders],
         )
-        return {"claim_id": claim_id, "amount": amount, "order_ids": orders}
+        return {"claim_id": claim_id, "amount": float(amount), "order_ids": orders}
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
@@ -833,7 +1009,8 @@ def line3_work_hours():
         SELECT wh.work_hour_id, wh.caregiver_id, cg.name AS caregiver_name, cg.agency,
                wh.dispatch_id, d.order_id, e.name AS elder_name, si.name AS item_name,
                wh.checkin_time, wh.checkout_time, wh.checkin_location,
-               wh.fence_result, wh.valid_hours, wh.review_status
+               wh.checkin_lng, wh.checkin_lat, wh.checkout_lng, wh.checkout_lat,
+               wh.fence_result, wh.fence_distance_m, wh.valid_hours, wh.review_status
           FROM work_hour wh
           JOIN caregiver cg ON cg.caregiver_id = wh.caregiver_id
           JOIN dispatch d ON d.dispatch_id = wh.dispatch_id
@@ -875,42 +1052,36 @@ def line3_pending_checkin():
 @app.post("/api/line3/work-hours/checkin")
 @login_required(roles=("护工", "社区管理员"))
 def line3_checkin():
-    """护工上门签到"""
+    """护工上门签到。客户端只上报定位坐标，围栏结论由后端按距社区服务点的距离计算。"""
     body = request.get_json(force=True)
-    dispatch_id = int(body["dispatch_id"])
-    checkin_time = body["checkin_time"]
-    location = body.get("checkin_location", "").strip() or "老人居住地址现场定位"
-    rows = query_all("SELECT caregiver_id FROM dispatch WHERE dispatch_id=%s AND is_current=1", (dispatch_id,))
-    if not rows:
-        raise BizError("有效派单记录不存在")
-    cg_id = rows[0]["caregiver_id"]
-    if session["role"] == "护工" and cg_id != session["caregiver_id"]:
-        raise BizError("无权限为其他护工签到")
-    try:
-        wh_id = Line3DAO.checkin_work_hour(cg_id, dispatch_id, checkin_time, location)
-        return jsonify({"ok": True, "data": {"work_hour_id": wh_id}})
-    except pymysql.err.OperationalError as e:
-        if e.args and e.args[0] == 1644:
-            raise BizError(e.args[1])
-        raise
+    result = run_in_transaction(lambda cur: checkin_work_hour(
+        cur,
+        operator_role=session["role"],
+        operator_caregiver_id=session.get("caregiver_id"),
+        dispatch_id=int(body["dispatch_id"]),
+        checkin_time=body.get("checkin_time"),
+        checkin_location=body.get("checkin_location", ""),
+        longitude=body.get("longitude"),
+        latitude=body.get("latitude"),
+    ))
+    return jsonify({"ok": True, "data": result})
 
 
 @app.post("/api/line3/work-hours/<int:wh_id>/checkout")
 @login_required(roles=("护工", "社区管理员"))
 def line3_checkout(wh_id):
-    """护工离场签退（触发器自动计算 valid_hours 并累加 caregiver.total_hours，围栏异常转待复核）"""
+    """护工离场签退。校验记录归属；body 里的 fence_result 一律忽略，由后端计算。"""
     body = request.get_json(force=True)
-    checkout_time = body["checkout_time"]
-    fence_result = body.get("fence_result", "通过")
-    try:
-        res = Line3DAO.checkout_work_hour(wh_id, checkout_time, fence_result)
-        if not res:
-            raise BizError("工时记录不存在")
-        return jsonify({"ok": True, "data": jsonable(res)})
-    except pymysql.err.OperationalError as e:
-        if e.args and e.args[0] == 1644:
-            raise BizError(e.args[1])
-        raise
+    result = run_in_transaction(lambda cur: checkout_work_hour(
+        cur,
+        work_hour_id=wh_id,
+        operator_role=session["role"],
+        operator_caregiver_id=session.get("caregiver_id"),
+        checkout_time=body.get("checkout_time"),
+        longitude=body.get("longitude"),
+        latitude=body.get("latitude"),
+    ))
+    return jsonify({"ok": True, "data": jsonable(result)})
 
 
 @app.post("/api/line3/work-hours/<int:wh_id>/review")
@@ -979,7 +1150,16 @@ def pause_expired_plans():
         conn.close()
 
 
+@app.post("/api/maintenance/escalate-emergencies")
+@login_required(roles=("社区管理员",))
+def escalate_emergencies_now():
+    """手动触发一次「应急事件超时升级」（与定时任务 jobs.run_once 同一逻辑），返回本次升级明细。"""
+    return jsonify({"ok": True, "data": run_in_transaction(escalate_overdue_emergencies)})
+
+
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    EscalationJob(interval_seconds=60).start()      # 应急事件超时自动升级，每分钟扫描
     print("养老服务平台演示后端已启动 → http://127.0.0.1:5000")
     print("演示账号（密码均为 123456）：shequ / jiashu / jiashu2 / hugong / jigou / jianguan")
     app.run(host="127.0.0.1", port=5000, debug=False)

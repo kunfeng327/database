@@ -1,19 +1,47 @@
 # -*- coding: utf-8 -*-
 """Line 5 persistence operations: subsidy audit and quality inspection."""
+import datetime as dt
 import math
 import random
+import re
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 
 class Line5Error(Exception):
     """A line-5 business rule was not satisfied."""
 
 
+PERIOD_RE = re.compile(r"(\d{4})-(0[1-9]|1[0-2])")
+
+
 INSPECTION_METHODS = ("电话回访", "上门核查")
 CLAIMABLE_REVIEW_STATUS = ("自动认定", "复核通过")
 
 
+def parse_claim_period(period):
+    """账期 YYYY-MM → (当月首日, 下月首日)。格式或月份非法、账期晚于当前月份时拒绝。"""
+    match = PERIOD_RE.fullmatch(str(period or "").strip())
+    if not match:
+        raise Line5Error("账期格式应为 YYYY-MM，且月份在 01-12 之间")
+    year, month = int(match.group(1)), int(match.group(2))
+    start = dt.date(year, month, 1)
+    next_start = dt.date(year + 1, 1, 1) if month == 12 else dt.date(year, month + 1, 1)
+    if start > dt.date.today().replace(day=1):
+        raise Line5Error("账期不能晚于当前月份")
+    return start, next_start
+
+
+def policy_covers_period(policy, period_start, next_start):
+    """政策有效期规则：账期整月（首日到月末）必须落在政策有效期内。"""
+    return policy["effective_from"] <= period_start and policy["effective_to"] >= next_start - dt.timedelta(days=1)
+
+
 def claim_orders_for(cur, elder_id, item_id, period):
-    """列出某老人在指定账期内、属于某服务项目的已完成订单及其工时记录。"""
+    """列出某老人在指定账期内、属于某服务项目的已完成订单及其工时记录。
+
+    账期用范围条件 [当月首日, 下月首日) 表达，避免在索引列 appoint_time 上套函数。
+    """
+    start, next_start = parse_claim_period(period)
     cur.execute(
         """SELECT o.order_id, wh.work_hour_id, wh.review_status, wh.valid_hours
              FROM service_order o
@@ -22,11 +50,33 @@ def claim_orders_for(cur, elder_id, item_id, period):
              LEFT JOIN work_hour wh
                ON wh.dispatch_id = d.dispatch_id
             WHERE o.elder_id=%s AND o.item_id=%s AND o.status='已完成'
-              AND DATE_FORMAT(o.appoint_time,'%%Y-%%m')=%s
+              AND o.appoint_time >= %s
+              AND o.appoint_time < %s
             ORDER BY o.order_id""",
-        (elder_id, item_id, period),
+        (elder_id, item_id, start, next_start),
     )
     return cur.fetchall()
+
+
+def claim_quantity(unit, rows):
+    """补贴数量：次 = 订单数；小时 = 有效工时合计（Decimal）。"""
+    if unit == "小时":
+        return sum((Decimal(str(row["valid_hours"])) for row in rows), Decimal("0"))
+    if unit == "次":
+        return Decimal(len(rows))
+    raise Line5Error(f"不支持的补贴计价单位「{unit}」")
+
+
+def calculate_amount(unit, standard, rows):
+    """补贴金额 = 数量 × 标准，全程 Decimal 并四舍五入到分。
+
+    例：2 小时 + 3 小时按 20 元/小时 = 100.00；3 次按 10 元/次 = 30.00。
+    """
+    try:
+        rate = Decimal(str(standard))
+    except (InvalidOperation, ValueError):
+        raise Line5Error("补贴标准不是合法金额") from None
+    return (claim_quantity(unit, rows) * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def split_claimable_orders(rows):

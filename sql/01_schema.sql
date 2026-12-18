@@ -12,7 +12,13 @@ CREATE TABLE community (
   community_id      INT PRIMARY KEY AUTO_INCREMENT COMMENT '社区编号',
   name              VARCHAR(50)  NOT NULL UNIQUE COMMENT '社区名称',
   district          VARCHAR(50)  NOT NULL COMMENT '所属区县',
-  service_radius_km DECIMAL(4,1) NOT NULL DEFAULT 3.0 COMMENT '服务半径(公里)'
+  service_radius_km DECIMAL(4,1) NOT NULL DEFAULT 3.0 COMMENT '服务半径(公里)，同时作为定位围栏半径',
+  longitude      DECIMAL(10,6) NULL COMMENT '社区服务点经度(围栏基准点,演示用近似坐标)',
+  latitude       DECIMAL(10,6) NULL COMMENT '社区服务点纬度(为空则无法做围栏校验,签到签退会被拒绝)',
+  CONSTRAINT chk_community_geo CHECK (
+    (longitude IS NULL AND latitude IS NULL)
+    OR (longitude BETWEEN -180 AND 180 AND latitude BETWEEN -90 AND 90)
+  )
 );
 
 -- ------------------------- 2 护工档案 -------------------------
@@ -87,6 +93,7 @@ CREATE TABLE care_plan (
   end_date     DATE NOT NULL,
   caregiver_id INT NULL COMMENT '责任护工',
   status       ENUM('生效','暂停','结束') NOT NULL DEFAULT '生效',
+  pause_reason VARCHAR(30) NULL COMMENT '暂停原因：评估过期(系统自动暂停，复评后可恢复)/人工暂停/待确认；非暂停状态为空',
   active_elder_id INT GENERATED ALWAYS AS (
     CASE WHEN status='生效' THEN elder_id ELSE NULL END
   ) STORED,
@@ -96,6 +103,12 @@ CREATE TABLE care_plan (
   UNIQUE KEY uk_care_plan_one_active_per_elder (active_elder_id),
   INDEX idx_plan_elder (elder_id, status)
 );
+
+-- 已有数据库不重建而升级时，手工执行：
+--   ALTER TABLE care_plan ADD COLUMN pause_reason VARCHAR(30) NULL
+--     COMMENT '暂停原因：评估过期(系统自动暂停，复评后可恢复)/人工暂停/待确认；非暂停状态为空';
+--   UPDATE care_plan SET pause_reason='待确认' WHERE status='暂停' AND pause_reason IS NULL;
+--   -- 旧数据不能一概当作评估过期：先标「待确认」，人工核对后再改为 评估过期 / 人工暂停。
 
 -- ------------------------- 6 服务项目 -------------------------
 CREATE TABLE service_item (
@@ -138,8 +151,15 @@ CREATE TABLE dispatch (
   confirmed      TINYINT(1) NOT NULL DEFAULT 0 COMMENT '家属确认(双方签字)',
   is_current     TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否当前派单(改派后置0)',
   reassign_reason VARCHAR(100) NULL COMMENT '改派原因',
+  -- 同一订单最多一条「当前派单」：is_current=1 时生成列取 order_id，唯一索引即保证唯一；
+  -- is_current=0 的历史记录生成列为 NULL，不受唯一约束影响
+  current_order_id INT GENERATED ALWAYS AS (
+    CASE WHEN is_current = 1 THEN order_id ELSE NULL END
+  ) STORED,
   CONSTRAINT fk_disp_order FOREIGN KEY (order_id) REFERENCES service_order(order_id),
   CONSTRAINT fk_disp_caregiver FOREIGN KEY (caregiver_id) REFERENCES caregiver(caregiver_id),
+  UNIQUE KEY uk_dispatch_one_current (current_order_id),
+  UNIQUE KEY uk_dispatch_id_caregiver (dispatch_id, caregiver_id),   -- 供 work_hour 的复合外键使用
   INDEX idx_disp_order (order_id, is_current),
   INDEX idx_disp_caregiver (caregiver_id)
 );
@@ -166,12 +186,20 @@ CREATE TABLE work_hour (
   dispatch_id      INT NOT NULL UNIQUE COMMENT '派单编号(一笔派单对应一条工时)',
   checkin_time     DATETIME NOT NULL COMMENT '签到时间',
   checkout_time    DATETIME NULL COMMENT '签退时间',
-  checkin_location VARCHAR(100) NOT NULL COMMENT '签到位置(经纬度或地址描述)',
-  fence_result     ENUM('通过','围栏外异常') NOT NULL DEFAULT '通过' COMMENT '电子围栏校验结果',
+  checkin_location VARCHAR(100) NOT NULL COMMENT '签到位置(地址描述)',
+  checkin_lng      DECIMAL(10,6) NULL COMMENT '签到定位经度(客户端上报,后端校验范围)',
+  checkin_lat      DECIMAL(10,6) NULL COMMENT '签到定位纬度',
+  checkout_lng     DECIMAL(10,6) NULL COMMENT '签退定位经度',
+  checkout_lat     DECIMAL(10,6) NULL COMMENT '签退定位纬度',
+  fence_distance_m DECIMAL(8,1) NULL COMMENT '签退定位距社区服务点距离(米),围栏判定依据',
+  fence_result     ENUM('通过','围栏外异常') NOT NULL DEFAULT '通过' COMMENT '围栏校验结果(后端按定位距离计算,客户端不可自报)',
   valid_hours      DECIMAL(4,2) NOT NULL DEFAULT 0.00 COMMENT '有效工时(小时)',
   review_status    ENUM('自动认定','待人工复核','复核通过','复核驳回') NOT NULL DEFAULT '自动认定' COMMENT '工时认定状态',
   CONSTRAINT fk_wh_caregiver FOREIGN KEY (caregiver_id) REFERENCES caregiver(caregiver_id),
+  -- 复合外键：工时记录的护工必须与所属派单的护工一致（两个独立外键保证不了这一点）
   CONSTRAINT fk_wh_dispatch  FOREIGN KEY (dispatch_id)  REFERENCES dispatch(dispatch_id),
+  CONSTRAINT fk_wh_dispatch_caregiver FOREIGN KEY (dispatch_id, caregiver_id)
+      REFERENCES dispatch(dispatch_id, caregiver_id),
   CONSTRAINT chk_wh_time     CHECK (checkout_time IS NULL OR checkout_time >= checkin_time),
   CONSTRAINT chk_wh_hours    CHECK (valid_hours >= 0),
   INDEX idx_wh_caregiver_time (caregiver_id, checkin_time),
@@ -220,6 +248,7 @@ CREATE TABLE subsidy_claim (
   CONSTRAINT fk_claim_elder  FOREIGN KEY (elder_id)  REFERENCES elder(elder_id),
   CONSTRAINT fk_claim_policy FOREIGN KEY (policy_id) REFERENCES subsidy_policy(policy_id),
   CONSTRAINT uk_claim_no_dup UNIQUE (elder_id, policy_id, claim_period) COMMENT '同一老人同期同项目不得重复申报',
+  CONSTRAINT chk_claim_period CHECK (claim_period REGEXP '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   INDEX idx_claim_audit_pay (audit_status, pay_status),
   INDEX idx_claim_period (claim_period)
 );
@@ -311,7 +340,9 @@ CREATE TABLE vital_sign (
 );
 
 -- ------------------------- 15 应急事件 -------------------------
--- 事件等级对应响应时限（分钟）：一般=60 / 紧急=30 / 危急=15；未按时限响应由触发器自动升级
+-- 事件等级对应响应时限（分钟）：一般=60 / 紧急=30 / 危急=15（当前 Demo 规则，非行业规范）
+-- 待响应事件超过「当前等级」的时限由定时任务（src/backend/jobs.py）自动升级；
+-- 时限从进入当前等级的时刻起算（escalated_at，未升级过则为 occur_time）
 CREATE TABLE emergency (
   event_id       INT PRIMARY KEY AUTO_INCREMENT COMMENT '事件编号',
   elder_id       INT NOT NULL COMMENT '档案编号',
@@ -323,6 +354,8 @@ CREATE TABLE emergency (
   result         VARCHAR(200) NULL COMMENT '处置结果',
   status         ENUM('待响应','已响应','已处置') NOT NULL DEFAULT '待响应' COMMENT '处置状态',
   escalated      TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已自动升级(超时未响应)',
+  escalated_at   DATETIME NULL COMMENT '最近一次自动升级时间(下一等级的时限从此刻起算)',
+  escalated_from ENUM('一般','紧急') NULL COMMENT '最近一次升级前的等级',
   created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_emergency_elder FOREIGN KEY (elder_id) REFERENCES elder(elder_id),
   INDEX idx_emergency_status (status, event_level),
@@ -340,6 +373,9 @@ CREATE TABLE sys_user (
   role           ENUM('家属','护工','社区管理员','机构负责人','监管人员') NOT NULL,
   elder_id       INT NULL COMMENT '家属绑定的老人档案',
   caregiver_id   INT NULL COMMENT '护工账号绑定的护工档案',
+  community_id   INT NULL COMMENT '社区管理员管辖社区(空=不限,平台级账号)',
+  district       VARCHAR(50) NULL COMMENT '监管人员辖区(区县,空=不限)',
+  agency         VARCHAR(50) NULL COMMENT '机构负责人所属机构(空=不限)',
   failed_attempts INT NOT NULL DEFAULT 0 COMMENT '连续登录失败次数',
   locked_until   DATETIME NULL COMMENT '锁定截止时间(失败5次锁10分钟)',
   status         ENUM('启用','停用') NOT NULL DEFAULT '启用',
@@ -347,6 +383,7 @@ CREATE TABLE sys_user (
   created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_user_elder FOREIGN KEY (elder_id) REFERENCES elder(elder_id),
   CONSTRAINT fk_user_caregiver FOREIGN KEY (caregiver_id) REFERENCES caregiver(caregiver_id),
+  CONSTRAINT fk_user_community FOREIGN KEY (community_id) REFERENCES community(community_id),
   CONSTRAINT chk_role_bind CHECK (
     (role = '家属' AND elder_id IS NOT NULL)
     OR (role = '护工' AND caregiver_id IS NOT NULL)

@@ -8,6 +8,7 @@ SET NAMES utf8mb4;
 DROP TRIGGER IF EXISTS tr_dispatch_before_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_update;
+DROP TRIGGER IF EXISTS tr_dispatch_after_delete;
 DROP TRIGGER IF EXISTS tr_dispatch_after_confirm;
 DROP TRIGGER IF EXISTS tr_dispatch_check_item;
 DROP TRIGGER IF EXISTS tr_schedule_before_insert;
@@ -15,6 +16,12 @@ DROP TRIGGER IF EXISTS tr_schedule_before_update;
 DROP TRIGGER IF EXISTS tr_work_hour_before_update;
 DROP TRIGGER IF EXISTS tr_work_hour_after_update;
 DROP TRIGGER IF EXISTS tr_vital_sign_before_insert;
+DROP TRIGGER IF EXISTS tr_vital_sign_before_update;
+DROP TRIGGER IF EXISTS tr_inspection_after_insert;
+DROP TRIGGER IF EXISTS tr_inspection_after_update;
+DROP TRIGGER IF EXISTS tr_inspection_after_delete;
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_insert;
+DROP TRIGGER IF EXISTS tr_inspection_consistency_before_update;
 DROP TRIGGER IF EXISTS tr_emergency_before_update;
 SET FOREIGN_KEY_CHECKS = 0;
 TRUNCATE emergency;     TRUNCATE vital_sign;     TRUNCATE device;
@@ -26,27 +33,28 @@ TRUNCATE caregiver_region; TRUNCATE caregiver_item; TRUNCATE caregiver; TRUNCATE
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- 社区（20 条）
-INSERT INTO community (community_id, name, district, service_radius_km) VALUES
-(1,'幸福社区','海淀区',2.5),
-(2,'阳光社区','海淀区',3.0),
-(3,'梧桐社区','朝阳区',2.0),
-(4,'滨江社区','西城区',4.0),
-(5,'花园路社区','海淀区',2.5),
-(6,'安贞社区','朝阳区',3.0),
-(7,'月坛社区','西城区',3.5),
-(8,'东直门社区','东城区',2.0),
-(9,'和平里社区','东城区',3.0),
-(10,'建国门社区','东城区',2.5),
-(11,'丰台桥南社区','丰台区',3.5),
-(12,'方庄社区','丰台区',3.0),
-(13,'石景山古城社区','石景山区',3.0),
-(14,'鲁谷社区','石景山区',2.5),
-(15,'万寿路社区','海淀区',2.5),
-(16,'八里庄社区','朝阳区',2.5),
-(17,'甘家口社区','海淀区',3.0),
-(18,'天坛社区','东城区',2.0),
-(19,'永外社区','东城区',3.0),
-(20,'金顶街社区','石景山区',3.0);
+-- 服务点经纬度为演示用近似坐标（1-4 号取自原签到位置样例）；围栏半径 = service_radius_km
+INSERT INTO community (community_id, name, district, service_radius_km, longitude, latitude) VALUES
+(1,'幸福社区','海淀区',2.5,116.305,39.990),
+(2,'阳光社区','海淀区',3.0,116.312,39.981),
+(3,'梧桐社区','朝阳区',2.0,116.412,39.931),
+(4,'滨江社区','西城区',4.0,116.351,39.912),
+(5,'花园路社区','海淀区',2.5,116.352,39.968),
+(6,'安贞社区','朝阳区',3.0,116.402,39.969),
+(7,'月坛社区','西城区',3.5,116.335,39.906),
+(8,'东直门社区','东城区',2.0,116.434,39.941),
+(9,'和平里社区','东城区',3.0,116.418,39.960),
+(10,'建国门社区','东城区',2.5,116.435,39.909),
+(11,'丰台桥南社区','丰台区',3.5,116.287,39.850),
+(12,'方庄社区','丰台区',3.0,116.432,39.875),
+(13,'石景山古城社区','石景山区',3.0,116.195,39.914),
+(14,'鲁谷社区','石景山区',2.5,116.206,39.897),
+(15,'万寿路社区','海淀区',2.5,116.288,39.907),
+(16,'八里庄社区','朝阳区',2.5,116.492,39.933),
+(17,'甘家口社区','海淀区',3.0,116.326,39.931),
+(18,'天坛社区','东城区',2.0,116.407,39.882),
+(19,'永外社区','东城区',3.0,116.401,39.866),
+(20,'金顶街社区','石景山区',3.0,116.173,39.936);
 
 -- 护工（20 条；8 号证书已过期、9 号离职，用于演示约束拦截）
 INSERT INTO caregiver (caregiver_id, name, agency, cert_type, cert_level, cert_expire, on_duty, rating) VALUES
@@ -138,6 +146,10 @@ INSERT INTO care_plan (plan_id, elder_id, package_name, frequency, start_date, e
 (18,20,'助浴助洁包','每周1次助浴',         DATE_SUB(CURDATE(), INTERVAL 30 DAY), DATE_ADD(CURDATE(), INTERVAL 330 DAY),11,'生效'),
 (19,2,'助洁关怀包','每周1次保洁',         DATE_SUB(CURDATE(), INTERVAL 400 DAY), DATE_SUB(CURDATE(), INTERVAL 100 DAY),1,'结束'),
 (20,3,'失能照护包','每日助浴',             DATE_SUB(CURDATE(), INTERVAL 380 DAY), DATE_SUB(CURDATE(), INTERVAL 80 DAY),4,'结束');
+
+-- 暂停原因：6 号为管理员人工暂停；9、11 号因评估过期被系统暂停（复评后可自动恢复）
+UPDATE care_plan SET pause_reason = CASE plan_id WHEN 6 THEN '人工暂停' ELSE '评估过期' END
+ WHERE plan_id IN (6, 9, 11);
 
 -- 服务项目
 INSERT INTO service_item (item_id, name, type, unit, guide_price, std_hours, subsidizable) VALUES
@@ -330,7 +342,7 @@ SET cg.rating_sum = COALESCE(q.s, 0),
     cg.rating_cnt = COALESCE(q.c, 0),
     cg.rating = CASE WHEN q.c > 0 THEN ROUND(q.s / q.c / 20, 1) ELSE cg.rating END;
 
--- 同步排班已接单量与种子派单数据一致（触发器建好后新派单会自动维护 booked）
+-- 同步排班已接单量与种子派单数据一致（按班次计数，与派单触发器同一匹配规则；触发器建好后新派单会自动维护 booked）
 UPDATE schedule s
 SET s.booked = LEAST(s.capacity,
   (SELECT COUNT(*) FROM dispatch d
@@ -338,7 +350,9 @@ SET s.booked = LEAST(s.capacity,
     WHERE d.caregiver_id = s.caregiver_id
       AND d.is_current = 1
       AND o.status IN ('已派单','服务中')
-      AND DATE(o.appoint_time) = s.work_date));
+      AND DATE(o.appoint_time) = s.work_date
+      AND (s.shift = '全天' OR s.shift =
+           (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END))));
 
 -- 系统用户（演示账号，密码全部为 123456；哈希=SHA256(盐+密码)，由 MySQL 现场计算）
 INSERT INTO sys_user (username, password_hash, salt, real_name, role, elder_id, caregiver_id) VALUES
