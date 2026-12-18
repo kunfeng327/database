@@ -93,7 +93,8 @@ def _optional_caregiver(cur, caregiver_id):
     return caregiver_id
 
 
-def list_care_plans(cur, elder_id=None):
+def list_care_plans(cur, elder_id=None, scope=None):
+    """scope=(sql, args)：调用方生成的可见性条件，对 p.elder_id 生效（数据范围授权）。"""
     sql = """
         SELECT p.plan_id, p.elder_id, e.name AS elder_name,
                p.package_name, p.frequency, p.start_date, p.end_date,
@@ -102,10 +103,15 @@ def list_care_plans(cur, elder_id=None):
         JOIN elder e ON e.elder_id=p.elder_id
         LEFT JOIN caregiver c ON c.caregiver_id=p.caregiver_id
     """
-    args = ()
+    conditions, args = [], ()
     if elder_id is not None:
-        sql += " WHERE p.elder_id=%s"
+        conditions.append("p.elder_id=%s")
         args = (elder_id,)
+    if scope is not None:
+        conditions.append(scope[0])
+        args += scope[1]
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
     cur.execute(sql + " ORDER BY p.plan_id DESC", args)
     return cur.fetchall()
 

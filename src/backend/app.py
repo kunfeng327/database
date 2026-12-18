@@ -26,11 +26,19 @@ from pathlib import Path
 import pymysql
 from flask import Flask, jsonify, request, send_file, send_from_directory, session
 
+from access import (
+    PermissionDenied,
+    load_user,
+    mask_elder_detail,
+    require_elder_access,
+    visible_elder_condition_for,
+)
 from db import DB_CONFIG, local_config_value
 from care_plan_dao import (
     CarePlanError,
     PACKAGE_NAMES,
     create_care_plan,
+    get_care_plan,
     list_care_plans,
     update_care_plan,
 )
@@ -221,6 +229,19 @@ def handle_biz(e):
     return jsonify({"ok": False, "msg": str(e)}), 400
 
 
+@app.errorhandler(PermissionDenied)
+def handle_permission_denied(e):
+    return jsonify({"ok": False, "msg": str(e)}), 403
+
+
+def current_user(cur):
+    """按会话 uid 读取用户与授权范围（范围以数据库为准，改动即时生效）。"""
+    user = load_user(cur, session.get("uid"))
+    if not user:
+        raise PermissionDenied("账号不存在或已停用，请重新登录")
+    return user
+
+
 @app.errorhandler(Line5Error)
 def handle_line5(e):
     return jsonify({"ok": False, "msg": str(e)}), 400
@@ -401,21 +422,31 @@ def stats():
 @app.get("/api/elders")
 @login_required()
 def elders():
-    sql = "SELECT * FROM v_elder_assessment_plan"
-    args = ()
-    if session["role"] == "家属":
-        sql += " WHERE elder_id=%s"
-        args = (session["elder_id"],)
-    return jsonify({"ok": True, "data": query_all(sql + " ORDER BY elder_id", args)})
+    def fn(cur):
+        user = current_user(cur)
+        cond, args = visible_elder_condition_for(user, "e.elder_id")
+        cur.execute(
+            f"SELECT e.* FROM v_elder_assessment_plan e WHERE {cond} ORDER BY e.elder_id", args)
+        return cur.fetchall()
+
+    return jsonify({"ok": True, "data": [jsonable(r) for r in run_in_transaction(fn)]})
 
 
 @app.get("/api/elder-reports/unassessed-solitary")
 @login_required(roles=("社区管理员",))
 def unassessed_solitary_report():
-    rows = run_in_transaction(
-        lambda cur: [jsonable(row) for row in list_unassessed_solitary(cur)]
-    )
-    return jsonify({"ok": True, "data": rows})
+    def fn(cur):
+        rows = list_unassessed_solitary(cur)
+        cond, args = visible_elder_condition_for(current_user(cur), "v.elder_id")
+        if cond != "1=1":     # 仅绑定了管辖社区的账号需要过滤
+            cur.execute(
+                f"SELECT v.* FROM v_unassessed_solitary v WHERE {cond} ORDER BY v.community, v.elder_id",
+                args)
+            rows = cur.fetchall()
+        return rows
+
+    rows = run_in_transaction(fn)
+    return jsonify({"ok": True, "data": [jsonable(row) for row in rows]})
 
 
 @app.get("/api/elder-reports/community-distribution")
@@ -437,17 +468,25 @@ def communities():
 @app.get("/api/elders/<int:elder_id>/detail")
 @login_required()
 def elder_detail(elder_id):
-    if session["role"] == "家属" and elder_id != session["elder_id"]:
-        return jsonify({"ok": False, "msg": "无权限：只能查看自家老人档案"}), 403
-    row = query_all(
-        """SELECT elder_id, name, id_card, birth_date, gender, address, community_id,
-                  guardian_name, guardian_phone, special_tag, status
-           FROM elder WHERE elder_id=%s""",
-        (elder_id,),
-    )
-    if not row:
+    def fn(cur):
+        user = current_user(cur)
+        cur.execute(
+            """SELECT elder_id, name, id_card, birth_date, gender, address, community_id,
+                      guardian_name, guardian_phone, special_tag, status
+               FROM elder WHERE elder_id=%s""",
+            (elder_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        # 先判存在（404）再判授权（403）；敏感字段按角色脱敏
+        require_elder_access(cur, user, elder_id)
+        return jsonable(mask_elder_detail(row, user["role"]))
+
+    row = run_in_transaction(fn)
+    if row is None:
         return jsonify({"ok": False, "msg": "老人档案不存在"}), 404
-    return jsonify({"ok": True, "data": row[0]})
+    return jsonify({"ok": True, "data": row})
 
 
 @app.post("/api/elders")
@@ -467,6 +506,7 @@ def elder_update(elder_id):
     body = request.get_json(force=True)
 
     def fn(cur):
+        require_elder_access(cur, current_user(cur), elder_id)
         return dao_update_elder(cur, elder_id, body)
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})
@@ -476,10 +516,11 @@ def elder_update(elder_id):
 @app.get("/api/care-plans")
 @login_required()
 def care_plans():
-    elder_id = session["elder_id"] if session["role"] == "家属" else None
-    return jsonify({"ok": True, "data": run_in_transaction(
-        lambda cur: [jsonable(row) for row in list_care_plans(cur, elder_id)]
-    )})
+    def fn(cur):
+        cond, args = visible_elder_condition_for(current_user(cur), "p.elder_id")
+        return list_care_plans(cur, scope=(cond, args))
+
+    return jsonify({"ok": True, "data": [jsonable(r) for r in run_in_transaction(fn)]})
 
 
 @app.get("/api/care-plans/caregivers")
@@ -502,32 +543,44 @@ def care_plan_packages():
 @login_required(roles=("社区管理员",))
 def care_plan_create():
     body = request.get_json(force=True)
-    return jsonify({"ok": True, "data": run_in_transaction(
-        lambda cur: create_care_plan(cur, body)
-    )})
+    def fn(cur):
+        user = current_user(cur)
+        require_elder_access(cur, user, int(body.get("elder_id", 0) or 0))
+        return create_care_plan(cur, body)
+
+    return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
 
 @app.patch("/api/care-plans/<int:plan_id>")
 @login_required(roles=("社区管理员",))
 def care_plan_update(plan_id):
     body = request.get_json(force=True)
-    return jsonify({"ok": True, "data": run_in_transaction(
-        lambda cur: update_care_plan(cur, plan_id, body)
-    )})
+
+    def fn(cur):
+        user = current_user(cur)
+        require_elder_access(cur, user, get_care_plan(cur, plan_id)["elder_id"])
+        if "elder_id" in body:
+            require_elder_access(cur, user, int(body["elder_id"]))
+        return update_care_plan(cur, plan_id, body)
+
+    return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
 
 # ------------------------------------------------------------------ 能力评估
 @app.get("/api/elders/<int:elder_id>/assessments")
 @login_required()
 def elder_assessments(elder_id):
-    """评估历史：家属只能查自家老人；含过期标志与剩余天数（复评提醒）。"""
-    if session["role"] == "家属" and elder_id != session["elder_id"]:
-        return jsonify({"ok": False, "msg": "无权限：只能查看自家老人的评估记录"}), 403
-    return jsonify({"ok": True, "data": query_all("""
-        SELECT a.scale, a.score, a.ability_level, a.assessor, a.assess_date, a.expire_date,
-               (a.expire_date < CURDATE()) AS expired,
-               DATEDIFF(a.expire_date, CURDATE()) AS days_left
-        FROM assessment a WHERE a.elder_id=%s ORDER BY a.assessment_id DESC""", elder_id)})
+    """评估历史：只能查授权范围内老人的记录；含过期标志与剩余天数（复评提醒）。"""
+    def fn(cur):
+        require_elder_access(cur, current_user(cur), elder_id)
+        cur.execute("""
+            SELECT a.scale, a.score, a.ability_level, a.assessor, a.assess_date, a.expire_date,
+                   (a.expire_date < CURDATE()) AS expired,
+                   DATEDIFF(a.expire_date, CURDATE()) AS days_left
+            FROM assessment a WHERE a.elder_id=%s ORDER BY a.assessment_id DESC""", (elder_id,))
+        return cur.fetchall()
+
+    return jsonify({"ok": True, "data": [jsonable(r) for r in run_in_transaction(fn)]})
 
 
 @app.post("/api/elders/<int:elder_id>/assessments")
@@ -540,8 +593,10 @@ def create_assessment(elder_id):
     scale, score = body.get("scale", "ADL"), body["score"]
 
     def fn(cur):
+        user = current_user(cur)
+        require_elder_access(cur, user, elder_id)
         return dao_record_assessment(
-            cur, elder_id, {"scale": scale, "score": score}, session["name"])
+            cur, elder_id, {"scale": scale, "score": score}, user["name"])
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
@@ -550,9 +605,15 @@ def create_assessment(elder_id):
 @app.get("/api/orders")
 @login_required()
 def orders():
-    """家属只见自家老人订单；护工只见派给自己的订单；其余角色看全部。"""
-    rows = run_in_transaction(lambda cur: dao_list_orders(
-        cur, session["role"], session.get("elder_id"), session.get("caregiver_id")))
+    """家属只见自家老人订单；护工只见派给自己的订单；管理角色按授权范围（未绑定范围则全部）。"""
+    def fn(cur):
+        user = current_user(cur)
+        cond, args = visible_elder_condition_for(user, "o.elder_id")
+        scope = None if cond == "1=1" else (cond, args)
+        return dao_list_orders(cur, user["role"], user.get("elder_id"),
+                               user.get("caregiver_id"), scope)
+
+    rows = run_in_transaction(fn)
     return jsonify({"ok": True, "data": [jsonable(r) for r in rows]})
 
 
@@ -571,6 +632,8 @@ def create_order():
     if session["role"] == "家属" and channel not in ("家属端",):
         channel = "家属端"
     def fn(cur):
+        if session["role"] == "社区管理员":      # 社区代下单也要在授权范围内
+            require_elder_access(cur, current_user(cur), int(elder_id))
         return dao_create_order(cur, elder_id, item_id, appoint_time, channel, session["role"])
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})

@@ -55,8 +55,9 @@ def create_order(cur, elder_id, item_id, appoint_time, channel, role):
     return {"order_id": cur.lastrowid, "amount": amount}
 
 
-def list_orders(cur, role, elder_id=None, caregiver_id=None):
-    sql = """SELECT o.order_id, e.name AS elder_name, c.name AS community,
+def list_orders(cur, role, elder_id=None, caregiver_id=None, scope=None):
+    """scope=(sql, args)：管理角色的数据范围条件，对 o.elder_id 生效。"""
+    sql = """SELECT o.order_id, o.elder_id, e.name AS elder_name, c.name AS community,
                      si.name AS item_name, si.type AS item_type, si.subsidizable,
                      o.appoint_time, o.channel, o.amount, o.status, o.created_at,
                      d.dispatch_id, d.caregiver_id, d.confirmed, cg.name AS caregiver_name,
@@ -74,6 +75,9 @@ def list_orders(cur, role, elder_id=None, caregiver_id=None):
     elif role == "护工":
         sql += " WHERE d.caregiver_id=%s"
         args = (caregiver_id,)
+    elif scope is not None:
+        sql += " WHERE " + scope[0]
+        args = scope[1]
     cur.execute(sql + " ORDER BY o.order_id DESC", args)
     return cur.fetchall()
 

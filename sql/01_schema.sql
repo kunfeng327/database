@@ -351,6 +351,9 @@ CREATE TABLE sys_user (
   role           ENUM('家属','护工','社区管理员','机构负责人','监管人员') NOT NULL,
   elder_id       INT NULL COMMENT '家属绑定的老人档案',
   caregiver_id   INT NULL COMMENT '护工账号绑定的护工档案',
+  community_id   INT NULL COMMENT '社区管理员管辖社区(空=不限,平台级账号)',
+  district       VARCHAR(50) NULL COMMENT '监管人员辖区(区县,空=不限)',
+  agency         VARCHAR(50) NULL COMMENT '机构负责人所属机构(空=不限)',
   failed_attempts INT NOT NULL DEFAULT 0 COMMENT '连续登录失败次数',
   locked_until   DATETIME NULL COMMENT '锁定截止时间(失败5次锁10分钟)',
   status         ENUM('启用','停用') NOT NULL DEFAULT '启用',
@@ -358,6 +361,7 @@ CREATE TABLE sys_user (
   created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_user_elder FOREIGN KEY (elder_id) REFERENCES elder(elder_id),
   CONSTRAINT fk_user_caregiver FOREIGN KEY (caregiver_id) REFERENCES caregiver(caregiver_id),
+  CONSTRAINT fk_user_community FOREIGN KEY (community_id) REFERENCES community(community_id),
   CONSTRAINT chk_role_bind CHECK (
     (role = '家属' AND elder_id IS NOT NULL)
     OR (role = '护工' AND caregiver_id IS NOT NULL)

@@ -10,6 +10,7 @@ SELECT e.elder_id,
        e.name,
        TIMESTAMPDIFF(YEAR, e.birth_date, CURDATE()) AS age,
        c.name AS community,
+       e.community_id,
        CONCAT(LEFT(e.id_card,6),'********',RIGHT(e.id_card,4)) AS id_masked,  -- 身份证脱敏
        e.special_tag,
        e.status AS elder_status,
