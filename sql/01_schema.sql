@@ -329,7 +329,9 @@ CREATE TABLE vital_sign (
 );
 
 -- ------------------------- 15 应急事件 -------------------------
--- 事件等级对应响应时限（分钟）：一般=60 / 紧急=30 / 危急=15；未按时限响应由触发器自动升级
+-- 事件等级对应响应时限（分钟）：一般=60 / 紧急=30 / 危急=15（当前 Demo 规则，非行业规范）
+-- 待响应事件超过「当前等级」的时限由定时任务（src/backend/jobs.py）自动升级；
+-- 时限从进入当前等级的时刻起算（escalated_at，未升级过则为 occur_time）
 CREATE TABLE emergency (
   event_id       INT PRIMARY KEY AUTO_INCREMENT COMMENT '事件编号',
   elder_id       INT NOT NULL COMMENT '档案编号',
@@ -341,6 +343,8 @@ CREATE TABLE emergency (
   result         VARCHAR(200) NULL COMMENT '处置结果',
   status         ENUM('待响应','已响应','已处置') NOT NULL DEFAULT '待响应' COMMENT '处置状态',
   escalated      TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已自动升级(超时未响应)',
+  escalated_at   DATETIME NULL COMMENT '最近一次自动升级时间(下一等级的时限从此刻起算)',
+  escalated_from ENUM('一般','紧急') NULL COMMENT '最近一次升级前的等级',
   created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_emergency_elder FOREIGN KEY (elder_id) REFERENCES elder(elder_id),
   INDEX idx_emergency_status (status, event_level),

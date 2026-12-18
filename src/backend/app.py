@@ -15,6 +15,7 @@ import datetime as dt
 import decimal
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import sys
@@ -33,6 +34,7 @@ from access import (
     visible_elder_condition_for,
 )
 from db import DB_CONFIG, local_config_value
+from jobs import EscalationJob, escalate_overdue_emergencies
 from care_plan_dao import (
     CarePlanError,
     PACKAGE_NAMES,
@@ -1148,7 +1150,16 @@ def pause_expired_plans():
         conn.close()
 
 
+@app.post("/api/maintenance/escalate-emergencies")
+@login_required(roles=("社区管理员",))
+def escalate_emergencies_now():
+    """手动触发一次「应急事件超时升级」（与定时任务 jobs.run_once 同一逻辑），返回本次升级明细。"""
+    return jsonify({"ok": True, "data": run_in_transaction(escalate_overdue_emergencies)})
+
+
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    EscalationJob(interval_seconds=60).start()      # 应急事件超时自动升级，每分钟扫描
     print("养老服务平台演示后端已启动 → http://127.0.0.1:5000")
     print("演示账号（密码均为 123456）：shequ / jiashu / jiashu2 / hugong / jigou / jianguan")
     app.run(host="127.0.0.1", port=5000, debug=False)

@@ -247,7 +247,9 @@ END$$
 -- ---------------------------------------------------------------------
 -- 触发器5 应急事件自动升级（BEFORE UPDATE ON emergency）：
 --   待响应事件被更新（回填响应人/到场时间）时，若已超过该等级响应时限，
---   自动把等级升级一档（一般→紧急→危急）并打上 escalated 标记；危急不再升级
+--   自动把等级升级一档（一般→紧急→危急）并打上 escalated 标记，记录升级时间与升级前等级；
+--   危急不再升级。事件没有任何更新时本触发器不会触发，超时升级由定时任务
+--   jobs.escalate_overdue_emergencies 负责（每分钟扫描一次）
 -- ---------------------------------------------------------------------
 DELIMITER $$
 CREATE TRIGGER tr_emergency_before_update
@@ -264,8 +266,10 @@ BEGIN
   -- 超时未响应 → 自动升级上报
   IF OLD.status = '待响应' AND v_elapsed > v_deadline AND OLD.event_level <> '危急' THEN
     SET v_next = CASE OLD.event_level WHEN '一般' THEN '紧急' ELSE '危急' END;
-    SET NEW.event_level = v_next;
-    SET NEW.escalated   = 1;
+    SET NEW.event_level   = v_next;
+    SET NEW.escalated     = 1;
+    SET NEW.escalated_at  = NOW();
+    SET NEW.escalated_from = OLD.event_level;
   END IF;
 
   -- 回填响应人 → 状态推进为已响应
