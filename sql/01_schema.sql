@@ -12,7 +12,13 @@ CREATE TABLE community (
   community_id      INT PRIMARY KEY AUTO_INCREMENT COMMENT '社区编号',
   name              VARCHAR(50)  NOT NULL UNIQUE COMMENT '社区名称',
   district          VARCHAR(50)  NOT NULL COMMENT '所属区县',
-  service_radius_km DECIMAL(4,1) NOT NULL DEFAULT 3.0 COMMENT '服务半径(公里)'
+  service_radius_km DECIMAL(4,1) NOT NULL DEFAULT 3.0 COMMENT '服务半径(公里)，同时作为定位围栏半径',
+  longitude      DECIMAL(10,6) NULL COMMENT '社区服务点经度(围栏基准点,演示用近似坐标)',
+  latitude       DECIMAL(10,6) NULL COMMENT '社区服务点纬度(为空则无法做围栏校验,签到签退会被拒绝)',
+  CONSTRAINT chk_community_geo CHECK (
+    (longitude IS NULL AND latitude IS NULL)
+    OR (longitude BETWEEN -180 AND 180 AND latitude BETWEEN -90 AND 90)
+  )
 );
 
 -- ------------------------- 2 护工档案 -------------------------
@@ -166,8 +172,13 @@ CREATE TABLE work_hour (
   dispatch_id      INT NOT NULL UNIQUE COMMENT '派单编号(一笔派单对应一条工时)',
   checkin_time     DATETIME NOT NULL COMMENT '签到时间',
   checkout_time    DATETIME NULL COMMENT '签退时间',
-  checkin_location VARCHAR(100) NOT NULL COMMENT '签到位置(经纬度或地址描述)',
-  fence_result     ENUM('通过','围栏外异常') NOT NULL DEFAULT '通过' COMMENT '电子围栏校验结果',
+  checkin_location VARCHAR(100) NOT NULL COMMENT '签到位置(地址描述)',
+  checkin_lng      DECIMAL(10,6) NULL COMMENT '签到定位经度(客户端上报,后端校验范围)',
+  checkin_lat      DECIMAL(10,6) NULL COMMENT '签到定位纬度',
+  checkout_lng     DECIMAL(10,6) NULL COMMENT '签退定位经度',
+  checkout_lat     DECIMAL(10,6) NULL COMMENT '签退定位纬度',
+  fence_distance_m DECIMAL(8,1) NULL COMMENT '签退定位距社区服务点距离(米),围栏判定依据',
+  fence_result     ENUM('通过','围栏外异常') NOT NULL DEFAULT '通过' COMMENT '围栏校验结果(后端按定位距离计算,客户端不可自报)',
   valid_hours      DECIMAL(4,2) NOT NULL DEFAULT 0.00 COMMENT '有效工时(小时)',
   review_status    ENUM('自动认定','待人工复核','复核通过','复核驳回') NOT NULL DEFAULT '自动认定' COMMENT '工时认定状态',
   CONSTRAINT fk_wh_caregiver FOREIGN KEY (caregiver_id) REFERENCES caregiver(caregiver_id),

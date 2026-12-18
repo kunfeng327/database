@@ -7,80 +7,113 @@ from datetime import datetime, timedelta, date
 
 # 将 src/backend 加入模块搜索路径
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src/backend")))
-from line3_dao import Line3DAO, get_conn
+from db import DB_CONFIG
+from line3_dao import Line3DAO, Line3Error, checkin_work_hour, checkout_work_hour, get_conn
+
+
+def _run(fn):
+    """在单个事务里执行 fn(cursor)，失败回滚（与路由层 run_in_transaction 相同的事务边界）。"""
+    conn = pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
+    try:
+        with conn.cursor() as cur:
+            result = fn(cur)
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+# 幸福社区（1 号）服务点坐标 116.305,39.990，围栏半径 2.5km
+NEAR = {"longitude": 116.3050, "latitude": 39.9900}      # 服务点上，围栏内
+FAR = {"longitude": 116.9000, "latitude": 39.9900}       # 约 49km 外，围栏外
 
 
 def _cleanup_test_dispatch(dispatch_id=9999):
-    """清理测试用的临时工时与派单记录，保持演示库干净"""
-    conn = get_conn()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM work_hour WHERE dispatch_id = %s", (dispatch_id,))
-            cur.execute("DELETE FROM dispatch WHERE dispatch_id = %s", (dispatch_id,))
-        conn.commit()
-    finally:
-        conn.close()
+    """清理测试用的临时工时与派单记录，并把订单状态、排班已接单量恢复为种子基线"""
+    def fn(cur):
+        cur.execute("DELETE FROM work_hour WHERE dispatch_id = %s", (dispatch_id,))
+        cur.execute("SELECT caregiver_id, order_id FROM dispatch WHERE dispatch_id = %s", (dispatch_id,))
+        row = cur.fetchone()
+        if row:
+            cur.execute(
+                """DELETE FROM dispatch WHERE dispatch_id = %s""", (dispatch_id,))
+            cur.execute(
+                """UPDATE schedule s JOIN service_order o ON o.order_id = %s
+                      SET s.booked = GREATEST(s.booked - 1, 0)
+                    WHERE s.caregiver_id = %s AND s.work_date = DATE(o.appoint_time)
+                      AND (s.shift = '全天' OR s.shift =
+                           (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END))""",
+                (row["order_id"], row["caregiver_id"]),
+            )
+        cur.execute("UPDATE service_order SET status='待派单' WHERE order_id = 8")
+    _run(fn)
 
 
 def _prepare_test_dispatch(dispatch_id=9999, order_id=8, caregiver_id=12):
-    """临时插入一条测试派单（12号护工在种子数据中已有未来7天开放排班及4号项目资质）"""
+    """临时插入一条测试派单并把订单置为已派单（12号护工已有明天上午排班及4号项目资质）"""
     _cleanup_test_dispatch(dispatch_id)
-    conn = get_conn()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO dispatch (dispatch_id, order_id, caregiver_id, dispatch_time, is_current)
-                VALUES (%s, %s, %s, NOW(), 1)
-            """, (dispatch_id, order_id, caregiver_id))
-        conn.commit()
-    finally:
-        conn.close()
+    _run(lambda cur: cur.execute(
+        "UPDATE service_order SET status='已派单' WHERE order_id = %s", (order_id,)))
+    _run(lambda cur: cur.execute(
+        """INSERT INTO dispatch (dispatch_id, order_id, caregiver_id, dispatch_time, is_current)
+           VALUES (%s, %s, %s, NOW(), 1)""",
+        (dispatch_id, order_id, caregiver_id)))
 
 
 def test_01_normal_checkin_and_checkout_auto_hours():
-    """测试1：正常签到 -> 围栏通过签退，验证触发器自动折算 valid_hours = 1.50 并累加至护工总时长"""
+    """测试1：围栏内签到 -> 围栏内签退，valid_hours = 1.50，状态自动认定"""
     _prepare_test_dispatch(9999, order_id=8, caregiver_id=12)
     try:
         t_in = datetime.now().replace(microsecond=0)
         t_out = t_in + timedelta(minutes=90)  # 90分钟 = 1.50小时
 
-        wh_id = Line3DAO.checkin_work_hour(12, 9999, t_in, "幸福社区3号楼测试定位")
-        assert wh_id > 0
+        res_in = _run(lambda cur: checkin_work_hour(
+            cur, "护工", 12, 9999, t_in, "幸福社区3号楼测试定位", **NEAR))
+        assert res_in["work_hour_id"] > 0
+        assert res_in["fence_result"] == "通过"
 
-        res = Line3DAO.checkout_work_hour(wh_id, t_out, fence_result="通过")
+        res = _run(lambda cur: checkout_work_hour(cur, res_in["work_hour_id"], "护工", 12, t_out, **NEAR))
         assert float(res["valid_hours"]) == 1.50
         assert res["review_status"] == "自动认定"
+        assert res["fence_result"] == "通过"
     finally:
         _cleanup_test_dispatch(9999)
 
 
 def test_02_fence_exception_routes_to_manual_review():
-    """测试2：围栏外异常签退，验证触发器将 valid_hours 置 0 且状态转为 '待人工复核'"""
+    """测试2：围栏外签退（坐标远离社区服务点），valid_hours 置 0 且状态转为 '待人工复核'"""
     _prepare_test_dispatch(9999, order_id=8, caregiver_id=12)
     try:
         t_in = datetime.now().replace(microsecond=0)
         t_out = t_in + timedelta(minutes=60)
 
-        wh_id = Line3DAO.checkin_work_hour(12, 9999, t_in, "远离社区的异常坐标")
-        res = Line3DAO.checkout_work_hour(wh_id, t_out, fence_result="围栏外异常")
+        wh_id = _run(lambda cur: checkin_work_hour(
+            cur, "护工", 12, 9999, t_in, "幸福社区3号楼测试定位", **NEAR))["work_hour_id"]
+        res = _run(lambda cur: checkout_work_hour(cur, wh_id, "护工", 12, t_out, **FAR))
 
         assert float(res["valid_hours"]) == 0.00
         assert res["review_status"] == "待人工复核"
+        assert res["fence_result"] == "围栏外异常"
+        assert float(res["fence_distance_m"]) > 2500
     finally:
         _cleanup_test_dispatch(9999)
 
 
 def test_03_invalid_checkout_time_triggers_rollback():
-    """测试3：签退时间早于签到时间，验证数据库触发器抛出异常且事务正确回滚"""
+    """测试3：签退时间早于签到时间，后端校验拒绝，记录保持未签退"""
     _prepare_test_dispatch(9999, order_id=8, caregiver_id=12)
     try:
         t_in = datetime.now().replace(microsecond=0)
         t_bad_out = t_in - timedelta(minutes=30)
 
-        wh_id = Line3DAO.checkin_work_hour(12, 9999, t_in, "幸福社区3号楼测试定位")
+        wh_id = _run(lambda cur: checkin_work_hour(
+            cur, "护工", 12, 9999, t_in, "幸福社区3号楼测试定位", **NEAR))["work_hour_id"]
 
-        with pytest.raises(pymysql.MySQLError) as exc_info:
-            Line3DAO.checkout_work_hour(wh_id, t_bad_out, fence_result="通过")
+        with pytest.raises(Line3Error) as exc_info:
+            _run(lambda cur: checkout_work_hour(cur, wh_id, "护工", 12, t_bad_out, **NEAR))
 
         assert "签退时间不能早于签到时间" in str(exc_info.value)
     finally:

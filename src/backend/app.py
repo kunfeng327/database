@@ -58,7 +58,13 @@ from order_dao import (
     recommend_caregivers,
     reassign_dispatch,
 )
-from line3_dao import Line3DAO
+from line3_dao import (
+    Line3DAO,
+    Line3Error,
+    Line3PermissionDenied,
+    checkin_work_hour,
+    checkout_work_hour,
+)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("APP_SECRET_KEY", "elder-care-demo-key-2026")
@@ -176,6 +182,16 @@ def handle_elder_error(e):
 
 @app.errorhandler(CarePlanError)
 def handle_care_plan_error(e):
+    return jsonify({"ok": False, "msg": str(e)}), 400
+
+
+@app.errorhandler(Line3PermissionDenied)
+def handle_line3_forbidden(e):
+    return jsonify({"ok": False, "msg": str(e)}), 403
+
+
+@app.errorhandler(Line3Error)
+def handle_line3_error(e):
     return jsonify({"ok": False, "msg": str(e)}), 400
 
 
@@ -846,7 +862,8 @@ def line3_work_hours():
         SELECT wh.work_hour_id, wh.caregiver_id, cg.name AS caregiver_name, cg.agency,
                wh.dispatch_id, d.order_id, e.name AS elder_name, si.name AS item_name,
                wh.checkin_time, wh.checkout_time, wh.checkin_location,
-               wh.fence_result, wh.valid_hours, wh.review_status
+               wh.checkin_lng, wh.checkin_lat, wh.checkout_lng, wh.checkout_lat,
+               wh.fence_result, wh.fence_distance_m, wh.valid_hours, wh.review_status
           FROM work_hour wh
           JOIN caregiver cg ON cg.caregiver_id = wh.caregiver_id
           JOIN dispatch d ON d.dispatch_id = wh.dispatch_id
@@ -888,42 +905,36 @@ def line3_pending_checkin():
 @app.post("/api/line3/work-hours/checkin")
 @login_required(roles=("护工", "社区管理员"))
 def line3_checkin():
-    """护工上门签到"""
+    """护工上门签到。客户端只上报定位坐标，围栏结论由后端按距社区服务点的距离计算。"""
     body = request.get_json(force=True)
-    dispatch_id = int(body["dispatch_id"])
-    checkin_time = body["checkin_time"]
-    location = body.get("checkin_location", "").strip() or "老人居住地址现场定位"
-    rows = query_all("SELECT caregiver_id FROM dispatch WHERE dispatch_id=%s AND is_current=1", (dispatch_id,))
-    if not rows:
-        raise BizError("有效派单记录不存在")
-    cg_id = rows[0]["caregiver_id"]
-    if session["role"] == "护工" and cg_id != session["caregiver_id"]:
-        raise BizError("无权限为其他护工签到")
-    try:
-        wh_id = Line3DAO.checkin_work_hour(cg_id, dispatch_id, checkin_time, location)
-        return jsonify({"ok": True, "data": {"work_hour_id": wh_id}})
-    except pymysql.err.OperationalError as e:
-        if e.args and e.args[0] == 1644:
-            raise BizError(e.args[1])
-        raise
+    result = run_in_transaction(lambda cur: checkin_work_hour(
+        cur,
+        operator_role=session["role"],
+        operator_caregiver_id=session.get("caregiver_id"),
+        dispatch_id=int(body["dispatch_id"]),
+        checkin_time=body.get("checkin_time"),
+        checkin_location=body.get("checkin_location", ""),
+        longitude=body.get("longitude"),
+        latitude=body.get("latitude"),
+    ))
+    return jsonify({"ok": True, "data": result})
 
 
 @app.post("/api/line3/work-hours/<int:wh_id>/checkout")
 @login_required(roles=("护工", "社区管理员"))
 def line3_checkout(wh_id):
-    """护工离场签退（触发器自动计算 valid_hours 并累加 caregiver.total_hours，围栏异常转待复核）"""
+    """护工离场签退。校验记录归属；body 里的 fence_result 一律忽略，由后端计算。"""
     body = request.get_json(force=True)
-    checkout_time = body["checkout_time"]
-    fence_result = body.get("fence_result", "通过")
-    try:
-        res = Line3DAO.checkout_work_hour(wh_id, checkout_time, fence_result)
-        if not res:
-            raise BizError("工时记录不存在")
-        return jsonify({"ok": True, "data": jsonable(res)})
-    except pymysql.err.OperationalError as e:
-        if e.args and e.args[0] == 1644:
-            raise BizError(e.args[1])
-        raise
+    result = run_in_transaction(lambda cur: checkout_work_hour(
+        cur,
+        work_hour_id=wh_id,
+        operator_role=session["role"],
+        operator_caregiver_id=session.get("caregiver_id"),
+        checkout_time=body.get("checkout_time"),
+        longitude=body.get("longitude"),
+        latitude=body.get("latitude"),
+    ))
+    return jsonify({"ok": True, "data": jsonable(result)})
 
 
 @app.post("/api/line3/work-hours/<int:wh_id>/review")
