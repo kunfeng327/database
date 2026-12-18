@@ -216,9 +216,27 @@ class Line5IntegrationTest(unittest.TestCase):
                 cur.execute(
                     "INSERT INTO dispatch (order_id, caregiver_id) VALUES (8,1)"
                 )
+                cur.execute(
+                    "SELECT booked FROM schedule WHERE caregiver_id=1"
+                    " AND work_date=DATE((SELECT appoint_time FROM service_order WHERE order_id=8))"
+                    " AND shift='上午'"
+                )
+                booked_after_insert = cur.fetchone()["booked"]
+                # 整改完成后同一护工可再次接单；清理测试派单，排班余量由 DELETE 触发器释放
+                cur.execute(
+                    "DELETE FROM dispatch WHERE order_id=8 AND caregiver_id=1"
+                )
+                cur.execute(
+                    "SELECT booked FROM schedule WHERE caregiver_id=1"
+                    " AND work_date=DATE((SELECT appoint_time FROM service_order WHERE order_id=8))"
+                    " AND shift='上午'"
+                )
+                booked_after_delete = cur.fetchone()["booked"]
             conn.commit()
         finally:
             conn.close()
+
+        self.assertEqual(booked_after_insert, booked_after_delete + 1)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ DROP TRIGGER IF EXISTS tr_dispatch_before_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_confirm;
 DROP TRIGGER IF EXISTS tr_dispatch_after_update;
+DROP TRIGGER IF EXISTS tr_dispatch_after_delete;
 DROP TRIGGER IF EXISTS tr_dispatch_check_item;
 DROP TRIGGER IF EXISTS tr_schedule_before_update;
 DROP TRIGGER IF EXISTS tr_work_hour_before_update;
@@ -70,7 +71,7 @@ DELIMITER ;
 
 -- ---------------------------------------------------------------------
 -- 触发器1 派单前校验（BEFORE INSERT ON dispatch）：
---   ① 排班存在且有余量（已接单量 < 可接单量）
+--   ① 排班存在且有余量（已接单量 < 可接单量）；班次匹配规则见下方注释
 --   ② 护工在岗且证书在有效期内
 --   ③ 订单处于可派单状态
 -- 不满足则 SIGNAL 拒绝写入 —— 数据库层兜底，应用层漏检也拦得住
@@ -115,7 +116,9 @@ BEGIN
     JOIN service_order o ON o.order_id = NEW.order_id
    WHERE s.caregiver_id = NEW.caregiver_id
      AND s.work_date = DATE(o.appoint_time)
-     AND s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END)
+     -- 全天排班容量 = 上午+下午合计：上午订单匹配上午/全天，下午订单匹配下午/全天
+     AND (s.shift = '全天'
+          OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END))
    FOR UPDATE;
   IF v_booked IS NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '派单失败：该护工在订单预约日期当天没有开放排班';
@@ -150,7 +153,8 @@ BEGIN
    SET s.booked = s.booked + 1
    WHERE s.caregiver_id = NEW.caregiver_id
      AND s.work_date = DATE(o.appoint_time)
-     AND s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END);
+     AND (s.shift = '全天'
+          OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END));
 END$$
 
 -- ---------------------------------------------------------------------
@@ -167,7 +171,28 @@ BEGIN
        SET s.booked = GREATEST(s.booked - 1, 0)
      WHERE s.caregiver_id = OLD.caregiver_id
        AND s.work_date = DATE(o.appoint_time)
-       AND s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END);
+       AND (s.shift = '全天'
+            OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END));
+  END IF;
+END$$
+
+-- ---------------------------------------------------------------------
+-- 触发器2c 派单记录被删除后：释放其占用的排班余量
+--   没有 DELETE 触发器时，直接删除派单行会让 booked 永久虚增
+-- ---------------------------------------------------------------------
+DELIMITER $$
+CREATE TRIGGER tr_dispatch_after_delete
+AFTER DELETE ON dispatch
+FOR EACH ROW
+BEGIN
+  IF OLD.is_current = 1 THEN
+    UPDATE schedule s
+      JOIN service_order o ON o.order_id = OLD.order_id
+       SET s.booked = GREATEST(s.booked - 1, 0)
+     WHERE s.caregiver_id = OLD.caregiver_id
+       AND s.work_date = DATE(o.appoint_time)
+       AND (s.shift = '全天'
+            OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END));
   END IF;
 END$$
 

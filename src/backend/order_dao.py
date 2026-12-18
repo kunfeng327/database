@@ -82,13 +82,21 @@ def list_orders(cur, role, elder_id=None, caregiver_id=None, scope=None):
     return cur.fetchall()
 
 
+# 排班与订单的班次匹配条件（要求 schedule 别名为 s、订单别名为 o）。
+# 全天排班的 capacity 是上午+下午的合计容量：上午订单匹配上午或全天，下午订单匹配下午或全天。
+# 推荐护工、派单校验、容量占用的增减必须使用同一规则（与 04_procs_triggers.sql 中的触发器一致）。
+SHIFT_MATCH_SQL = """s.work_date = DATE(o.appoint_time)
+                     AND (s.shift = '全天'
+                          OR s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00'
+                                             THEN '上午' ELSE '下午' END))"""
+
+
 def recommend_caregivers(cur, order_id):
-    cur.execute("""SELECT cg.caregiver_id, cg.name, cg.agency, cg.cert_type, cg.rating,
+    cur.execute(f"""SELECT cg.caregiver_id, cg.name, cg.agency, cg.cert_type, cg.rating,
                          s.schedule_id, s.shift, s.booked, s.capacity
                     FROM service_order o
                     JOIN elder e ON e.elder_id=o.elder_id
-                    JOIN schedule s ON s.work_date=DATE(o.appoint_time)
-                     AND s.shift=(CASE WHEN TIME(o.appoint_time)<'12:00:00' THEN '上午' ELSE '下午' END)
+                    JOIN schedule s ON {SHIFT_MATCH_SQL}
                      AND s.status='开放' AND s.booked<s.capacity
                     JOIN caregiver cg ON cg.caregiver_id=s.caregiver_id
                     JOIN caregiver_region cr ON cr.caregiver_id=cg.caregiver_id AND cr.community_id=e.community_id
@@ -105,21 +113,43 @@ def recommend_caregivers(cur, order_id):
                         WHERE qi.caregiver_id=cg.caregiver_id
                           AND qi.rectification_status IN ('待整改','整改中')
                      )
-                   ORDER BY cg.rating DESC,s.booked ASC LIMIT 6""", order_id)
+                   ORDER BY cg.rating DESC,s.booked ASC LIMIT 6""", (order_id,))
     return cur.fetchall()
 
 
+def lock_matching_schedule(cur, order_id, caregiver_id):
+    """锁定并返回该护工在订单预约时段对应的排班行。
+
+    只锁订单不能防止多个订单竞争同一份排班容量：排班行是共享资源，
+    必须在这里（以及触发器内的 FOR UPDATE）串行化，后到的事务会看到先到者提交后的 booked。
+    """
+    cur.execute(f"""SELECT s.schedule_id, s.shift, s.booked, s.capacity, s.status
+                      FROM schedule s
+                      JOIN service_order o ON o.order_id=%s
+                     WHERE s.caregiver_id=%s AND {SHIFT_MATCH_SQL}
+                     FOR UPDATE""", (order_id, caregiver_id))
+    return cur.fetchone()
+
+
 def dispatch_order(cur, order_id, caregiver_id):
-    cur.execute("SELECT status FROM service_order WHERE order_id=%s FOR UPDATE", order_id)
+    # 加锁顺序固定为 订单 → 排班，不同订单争用同一排班时不会形成环路
+    cur.execute("SELECT status FROM service_order WHERE order_id=%s FOR UPDATE", (order_id,))
     order = cur.fetchone()
     if not order:
         raise OrderError("订单不存在")
     if order["status"] != "待派单":
         raise OrderError(f"订单当前状态为「{order['status']}」，只有待派单订单可以派单")
+    schedule = lock_matching_schedule(cur, order_id, caregiver_id)
+    if not schedule:
+        raise OrderError("派单失败：该护工在订单预约时段没有对应班次（上午/下午/全天）的排班")
+    if schedule["status"] != "开放":
+        raise OrderError("派单失败：该护工对应班次的排班已关闭")
+    if schedule["booked"] >= schedule["capacity"]:
+        raise OrderError("派单失败：该护工当班已接满（已接单量=可接单量）")
     cur.execute("INSERT INTO dispatch (order_id, caregiver_id) VALUES (%s,%s)", (order_id, caregiver_id))
     dispatch_id = cur.lastrowid
-    cur.execute("UPDATE service_order SET status='已派单' WHERE order_id=%s", order_id)
-    return {"dispatch_id": dispatch_id}
+    cur.execute("UPDATE service_order SET status='已派单' WHERE order_id=%s", (order_id,))
+    return {"dispatch_id": dispatch_id, "schedule_id": schedule["schedule_id"], "shift": schedule["shift"]}
 
 
 def complete_dispatch(cur, dispatch_id, note, role, caregiver_id):

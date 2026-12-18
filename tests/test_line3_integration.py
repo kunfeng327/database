@@ -207,16 +207,9 @@ def test_work_hour_incremental_accumulation_and_reconcile():
             cur.execute("SELECT total_hours FROM caregiver WHERE caregiver_id = 10")
             assert float(cur.fetchone()[0]) == round(base_hours, 2)
 
-            # 清理测试数据并还原调度计数
+            # 清理测试数据；排班余量由 tr_dispatch_after_delete 自动释放
             cur.execute("DELETE FROM work_hour WHERE work_hour_id = %s", (wh_id,))
             cur.execute("DELETE FROM dispatch WHERE dispatch_id = 9998")
-            cur.execute("""
-                UPDATE schedule s JOIN service_order o ON o.order_id = 8
-                   SET s.booked = GREATEST(s.booked - 1, 0)
-                 WHERE s.caregiver_id = 10
-                   AND s.work_date = DATE(o.appoint_time)
-                   AND s.shift = (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END)
-            """)
         conn.commit()
     finally:
         conn.close()

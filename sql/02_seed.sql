@@ -8,6 +8,7 @@ SET NAMES utf8mb4;
 DROP TRIGGER IF EXISTS tr_dispatch_before_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_insert;
 DROP TRIGGER IF EXISTS tr_dispatch_after_update;
+DROP TRIGGER IF EXISTS tr_dispatch_after_delete;
 DROP TRIGGER IF EXISTS tr_dispatch_after_confirm;
 DROP TRIGGER IF EXISTS tr_dispatch_check_item;
 DROP TRIGGER IF EXISTS tr_schedule_before_insert;
@@ -331,7 +332,7 @@ SET cg.rating_sum = COALESCE(q.s, 0),
     cg.rating_cnt = COALESCE(q.c, 0),
     cg.rating = CASE WHEN q.c > 0 THEN ROUND(q.s / q.c / 20, 1) ELSE cg.rating END;
 
--- 同步排班已接单量与种子派单数据一致（触发器建好后新派单会自动维护 booked）
+-- 同步排班已接单量与种子派单数据一致（按班次计数，与派单触发器同一匹配规则；触发器建好后新派单会自动维护 booked）
 UPDATE schedule s
 SET s.booked = LEAST(s.capacity,
   (SELECT COUNT(*) FROM dispatch d
@@ -339,7 +340,9 @@ SET s.booked = LEAST(s.capacity,
     WHERE d.caregiver_id = s.caregiver_id
       AND d.is_current = 1
       AND o.status IN ('已派单','服务中')
-      AND DATE(o.appoint_time) = s.work_date));
+      AND DATE(o.appoint_time) = s.work_date
+      AND (s.shift = '全天' OR s.shift =
+           (CASE WHEN TIME(o.appoint_time) < '12:00:00' THEN '上午' ELSE '下午' END))));
 
 -- 系统用户（演示账号，密码全部为 123456；哈希=SHA256(盐+密码)，由 MySQL 现场计算）
 INSERT INTO sys_user (username, password_hash, salt, real_name, role, elder_id, caregiver_id) VALUES
