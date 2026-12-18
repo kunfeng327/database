@@ -465,8 +465,6 @@ WHERE caregiver_id = ? AND score IS NOT NULL;
 > 完成标准：每条规则都有明确数据来源、权限边界、事务边界和回归测试。本文是伪代码方案，未经字段核对和测试，不应直接复制上线。
 
 
----
-
 ## 17. 五条业务线端到端流程审查（新增）
 
 > 本节根据当前 `feature/pengkunfeng-backend-remediation` 分支的代码与表结构进行审查，记录的是待改进项，不代表这些流程已经完成。修改前应再次核对最新代码、触发器和前端实际调用。
@@ -629,3 +627,56 @@ WHERE caregiver_id = ? AND score IS NOT NULL;
 - [ ] 健康异常：异常复核排除、确认需处置并创建关联应急事件。
 - [ ] 补贴闭环：初审驳回、重新申报/复核、终审通过、拨付，以及已拨付记录的更正审计。
 - [ ] 照护计划：分别验证“计划驱动型”或“计划指导型”选定规则，不允许实现与文档口径冲突。
+
+---
+
+## 18. 实施记录（2026-12-19）
+
+实施分支：`feature/pengkunfeng-backend-remediation`，已合入 `develop`。下表逐条对应**第 1–16 节**；第 17 节「五条业务线端到端流程审查」是实施期间追加的另一轮待办，**尚未实施**，见下方「未完成」。回归测试在 `tests/`，共 139 项，需连接重新导入种子的 MySQL。
+
+### 已完成
+
+| 章节 | 落地位置 | 回归测试 |
+|---|---|---|
+| §2 登录失败计数 | `app.py` 登录路由 | `test_auth_login.py` |
+| §3 密钥 / Cookie / CSRF | `app.py` `load_session_config`、`enforce_csrf`；`db.py` | `test_session_security.py` |
+| §4 签退归属校验 | `line3_dao.py` `checkin_work_hour` / `checkout_work_hour`（游标版） | `test_line3_fence_security.py` |
+| §5 后端围栏判定 | `line3_dao.py` `verify_fence` | 同上 |
+| §6 老人数据范围授权 | 新增 `access.py`；`app.py` 各老人相关路由 | `test_elder_access.py` |
+| §7 全天排班匹配与并发 | `order_dao.py`；`04_procs_triggers.sql` 派单触发器 | `test_schedule_all_day.py` |
+| §8 补贴按单位计算 | `line5_dao.py`；`app.py` `evaluate_policy_for_claim` | `test_subsidy_amount.py` |
+| §9 应急定时升级 | 新增 `jobs.py` | `test_emergency_escalation.py` |
+| §10 暂停原因 | `01_schema.sql`；`elder_dao.py`；`care_plan_dao.py`；存储过程 | `test_care_plan_pause_reason.py` |
+| §11 体征 UPDATE 重算 | `04_procs_triggers.sql` `tr_vital_sign_before_update` | `test_trigger_recalc.py` |
+| §12 评分汇总增删改 | `sp_recalc_caregiver_rating` + 3 个触发器 | `test_trigger_recalc.py` |
+| §13 数据约束 | `01_schema.sql`；质检一致性触发器 | `test_schema_constraints.py` |
+| P2 README | `README.md` | — |
+
+### §16 待确认项的实际结论
+
+| 待确认项 | 结论 |
+|---|---|
+| 服务地址经纬度存放位置 | 库里原本没有坐标字段。在 `community` 上新增 `longitude` / `latitude`（社区服务点），围栏半径沿用已有的 `service_radius_km`。种子坐标是演示用近似值，1–4 号社区取自原签到位置样例。社区坐标为空时签到签退被拒绝，不默认通过。 |
+| 社区 / 辖区 / 机构授权关系 | `sys_user` 原本没有。新增 `community_id`（社区管理员）、`district`（监管人员）、`agency`（机构负责人）。**未绑定表示不限范围**，种子里的三个管理账号都没有绑定，演示行为与之前一致。 |
+| `service_item.unit` 枚举与工时来源 | 枚举是 `次` / `小时`；小时数取 `work_hour.valid_hours`。 |
+| 全天排班 capacity 语义 | 定义为上午+下午的合计容量，单行 `booked` / `capacity`。 |
+| 政策有效期规则 | 账期整月（当月首日到月末）必须落在政策有效期内。 |
+| 应急升级时限的起算点 | 从进入当前等级的时刻起算：从未升级过用 `occur_time`，升级过用 `escalated_at`。因此 一般 → 60 分钟后 紧急 → 再 30 分钟 危急。触发器原先按 `occur_time` 起算，升级到紧急后会立刻再升危急，紧急档形同虚设，这里做了改动。 |
+| 无评分时的护工 `rating` | `rating_sum` 与 `rating_cnt` 置 0，`rating` 保留档案当前值（列是 NOT NULL）。种子中从未被抽查的护工，其初始评分与「次数 0」并存，属于已知的数据口径，没有改种子。 |
+| MySQL 版本 | 开发环境 9.7，函数式生成列 + 唯一索引、`REGEXP` 的 CHECK 约束均可直接使用。 |
+
+### 文档之外顺手修掉的问题
+
+- **删除派单不释放容量**：原先没有 DELETE 触发器，直接删除派单行会让 `schedule.booked` 永久虚增。新增 `tr_dispatch_after_delete`。
+- **种子 `booked` 同步不分班次**：原同步语句只按日期计数，上午、下午两行都被记成当天总数。这就是 `test_line2_integration.py::test_schedule_booked_matches_current_dispatches` 一直失败的原因。
+- **同一订单可有多条当前派单**、**工时护工可与派单护工不一致**、**质检护工可与订单派单护工不一致**：均已由数据库约束兜底。
+
+### 未完成
+
+- **§3 密码哈希迁移到 Argon2id / bcrypt**：没有做。需要三处联动改动——`sys_user.password_hash` 从 `CHAR(64)` 扩到 `VARCHAR(255)`、新增依赖（`启动演示.bat` 目前只装 flask 和 pymysql）、种子账号哈希生成方式。属于独立的 schema 迁移，建议单独一批处理。当前仍是 SHA256(盐+密码)。
+- **第 17 节 全部条目**（订单状态机与家属确认分离、老人暂停/注销约束派单与签到、应急事件不可跳过响应、补贴初审/终审/拨付职责分离、照护计划与订单的关系、健康异常与应急事件衔接、订单取消）均未实施。其中多项是需要先定业务规则的设计决策（如是否引入「待家属确认」状态、计划驱动型还是计划指导型），改动会涉及订单状态枚举、接口语义和前端流程，建议确认规则后另开一轮。
+- **前端**：旧页面尚未适配新接口（CSRF 请求头、签到签退坐标、脱敏字段等），对接要点见 README「前端对接要点」。
+
+### 升级注意
+
+本轮改了表结构并新增触发器、存储过程，`01_schema.sql` 是整库重建。已有数据库请重新导入；不重建时的 `ALTER` 语句写在 `01_schema.sql` 对应表的注释里。
