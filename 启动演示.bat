@@ -24,6 +24,15 @@ if errorlevel 1 (
   if errorlevel 1 ( echo [错误] 依赖安装失败 & pause & exit /b 1 )
 )
 
+rem 后端不再内置默认会话密钥：未设置 APP_SECRET_KEY 时，每次启动随机生成（重启后需重新登录）
+if not defined APP_SECRET_KEY (
+  for /f "delims=" %%K in ('python -c "import secrets; print(secrets.token_hex(32))"') do set "APP_SECRET_KEY=%%K"
+)
+if not defined APP_SECRET_KEY (
+  echo [错误] 生成会话密钥失败，请检查 Python 安装
+  pause ^& exit /b 1
+)
+
 set "MYSQL_PWD="
 pushd src\backend
 for /f "delims=" %%P in ('python -c "from config_local import PASSWORD; print(PASSWORD)" 2^>nul') do set "MYSQL_PWD=%%P"

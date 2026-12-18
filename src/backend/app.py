@@ -14,8 +14,11 @@
 import datetime as dt
 import decimal
 import hashlib
+import hmac
 import os
 import re
+import secrets
+import sys
 import threading
 from functools import wraps
 from pathlib import Path
@@ -23,7 +26,7 @@ from pathlib import Path
 import pymysql
 from flask import Flask, jsonify, request, send_file, send_from_directory, session
 
-from db import DB_CONFIG
+from db import DB_CONFIG, local_config_value
 from care_plan_dao import (
     CarePlanError,
     PACKAGE_NAMES,
@@ -66,10 +69,63 @@ from line3_dao import (
     checkout_work_hour,
 )
 
+# ------------------------------------------------------------------ Session 与 Cookie 安全
+MAX_FAILED_ATTEMPTS = 5     # 连续失败次数阈值
+LOCK_MINUTES = 10           # 达到阈值后的锁定时长
+MIN_SECRET_KEY_LEN = 32
+SESSION_MINUTES = 30
+
+
+def load_session_config():
+    """Session 配置。密钥只允许来自环境变量 APP_SECRET_KEY 或本机 config_local.py（不提交仓库）。
+
+    Flask 默认 Session 是客户端签名 Cookie：密钥一旦可预测就可伪造会话，
+    所以不再提供内置默认密钥，缺失或过短时直接拒绝启动。
+    例外：在 pytest 下导入时使用进程内随机密钥，仅为让测试能导入应用。
+    """
+    app_env = os.environ.get("APP_ENV", "development")
+    secret = (os.environ.get("APP_SECRET_KEY")
+              or local_config_value("APP_SECRET_KEY") or "")
+    if not secret:
+        if "pytest" in sys.modules:
+            secret = secrets.token_hex(32)
+        else:
+            raise RuntimeError(
+                "未配置 APP_SECRET_KEY：请设置环境变量（不少于 32 个字符的随机串，"
+                "可用 python -c \"import secrets; print(secrets.token_hex(32))\" 生成），"
+                "或在 src/backend/config_local.py 中写入 APP_SECRET_KEY = \"...\"")
+    if len(secret) < MIN_SECRET_KEY_LEN:
+        raise RuntimeError(f"APP_SECRET_KEY 强度不足：长度须不少于 {MIN_SECRET_KEY_LEN} 个字符")
+    return {
+        "SECRET_KEY": secret,
+        "PERMANENT_SESSION_LIFETIME": dt.timedelta(minutes=SESSION_MINUTES),  # 会话超时
+        "SESSION_COOKIE_HTTPONLY": True,        # 脚本不可读
+        "SESSION_COOKIE_SAMESITE": "Lax",       # 跨站不携带会话 Cookie
+        "SESSION_COOKIE_SECURE": app_env == "production",  # 生产仅 HTTPS 传输；本机 http 演示关闭
+    }
+
+
 app = Flask(__name__)
-app.secret_key = os.environ.get("APP_SECRET_KEY", "elder-care-demo-key-2026")
-app.config["PERMANENT_SESSION_LIFETIME"] = dt.timedelta(minutes=30)  # 会话超时
-app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config.update(load_session_config())
+
+CSRF_EXEMPT = {"/api/login", "/api/logout"}   # 登录前无会话；登出最多被强制下线
+
+
+@app.before_request
+def enforce_csrf():
+    """Cookie 会话的写接口必须带 X-CSRF-Token（与会话中的令牌比对），防跨站伪造请求。"""
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    if not request.path.startswith("/api/") or request.path in CSRF_EXEMPT:
+        return None
+    if not session.get("uid"):          # 未登录交给 login_required 返回 401
+        return None
+    token = request.headers.get("X-CSRF-Token", "")
+    if not token or not hmac.compare_digest(token, session.get("csrf_token", "")):
+        return jsonify({"ok": False, "msg": "请求校验失败（CSRF Token 缺失或不匹配），请刷新页面后重试"}), 403
+    return None
+
+
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
 FRONTEND_DIR = FRONTEND.parent          # 前端资源根目录（css / js 与 index.html 同级）
 _expired_plans_checked_on = None
@@ -207,10 +263,6 @@ def hash_password(salt, password):
     return hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
 
 
-MAX_FAILED_ATTEMPTS = 5     # 连续失败次数阈值
-LOCK_MINUTES = 10           # 达到阈值后的锁定时长
-
-
 def login_required(roles=None):
     """接口级权限控制：必须已登录；声明 roles 时校验角色。"""
     def deco(fn):
@@ -263,8 +315,11 @@ def login():
     session.clear()                   # 登录成功先清旧会话，防会话固定
     session.permanent = True
     session.update(result["user"])
+    csrf_token = secrets.token_hex(32)   # 写接口需通过 X-CSRF-Token 回传
+    session["csrf_token"] = csrf_token
     return jsonify({"ok": True, "data": {"real_name": result["user"]["name"],
-                                         "role": result["user"]["role"]}})
+                                         "role": result["user"]["role"],
+                                         "csrf_token": csrf_token}})
 
 
 @app.post("/api/logout")
@@ -279,7 +334,8 @@ def me():
         return jsonify({"ok": False, "msg": "未登录"}), 401
     return jsonify({"ok": True, "data": {
         "name": session["name"], "role": session["role"],
-        "elder_id": session.get("elder_id"), "caregiver_id": session.get("caregiver_id")}})
+        "elder_id": session.get("elder_id"), "caregiver_id": session.get("caregiver_id"),
+        "csrf_token": session.get("csrf_token")}})   # 前端写请求放在 X-CSRF-Token 请求头
 
 
 # ------------------------------------------------------------------ 页面

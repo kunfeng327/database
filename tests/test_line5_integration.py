@@ -30,10 +30,29 @@ def db_connection():
     return pymysql.connect(cursorclass=pymysql.cursors.DictCursor, **DB_CONFIG)
 
 
+class CsrfAwareClient:
+    """与前端行为一致：登录后自动为写请求携带 X-CSRF-Token（CSRF 拦截本身由 test_session_security 覆盖）。"""
+
+    def __init__(self, client):
+        self._client = client
+        self.token = None
+
+    def post(self, url, **kwargs):
+        if self.token and url not in ("/api/login", "/api/logout"):
+            kwargs.setdefault("headers", {})["X-CSRF-Token"] = self.token
+        response = self._client.post(url, **kwargs)
+        if url == "/api/login" and response.status_code == 200:
+            self.token = response.get_json()["data"]["csrf_token"]
+        return response
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
 class Line5IntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.client = app.test_client()
+        cls.client = CsrfAwareClient(app.test_client())
 
     def login(self, username):
         response = self.client.post(
