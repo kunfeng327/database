@@ -16,7 +16,6 @@ import decimal
 import hashlib
 import hmac
 import os
-import re
 import secrets
 import sys
 import threading
@@ -52,9 +51,13 @@ from elder_dao import (
 )
 from line5_dao import (
     Line5Error,
+    calculate_amount,
+    claim_quantity,
     claim_orders_for,
     complete_inspection,
     create_manual_inspection,
+    parse_claim_period,
+    policy_covers_period,
     sample_completed_orders,
     split_claimable_orders,
     submit_rectification,
@@ -676,6 +679,43 @@ def reassign(dispatch_id):
 
 
 # ------------------------------------------------------------------ 补贴
+def load_claim_elder(cur, elder_id):
+    cur.execute("""SELECT e.elder_id, e.name, e.status, e.special_tag,
+                          c.name AS community, c.district
+                     FROM elder e
+                     JOIN community c ON c.community_id = e.community_id
+                    WHERE e.elder_id=%s""", (elder_id,))
+    elder = cur.fetchone()
+    if not elder:
+        raise BizError("老人档案不存在")
+    elder["tags"] = [t.strip() for t in (elder["special_tag"] or "").split(",") if t.strip()]
+    return elder
+
+
+def evaluate_policy_for_claim(cur, elder, policy, period, already_claimed):
+    """可申报政策列表与创建申报共用：政策有效期（按账期）、订单工时、防重、金额。
+
+    返回 block_reason=None 表示可申报，此时 amount 为按计价单位算出的 Decimal 金额。
+    """
+    start, next_start = parse_claim_period(period)
+    if not policy_covers_period(policy, start, next_start):
+        reason = f"该账期不在政策有效期内（{policy['effective_from']} 至 {policy['effective_to']}）"
+    elif already_claimed:
+        reason = "该老人在本账期已申报这项补贴"
+    else:
+        rows = claim_orders_for(cur, elder["elder_id"], policy["item_id"], period)
+        orders, invalid_orders = split_claimable_orders(rows)
+        if not rows:
+            reason = "该账期内没有符合条件的已完成订单，缺少记录不予申报"
+        elif invalid_orders:
+            reason = "以下订单缺少有效工时记录，暂不能申报：" + "、".join(invalid_orders)
+        else:
+            return {"orders": orders, "block_reason": None,
+                    "amount": calculate_amount(policy["item_unit"], policy["standard"], rows),
+                    "quantity": claim_quantity(policy["item_unit"], rows)}
+    return {"orders": [], "block_reason": reason, "amount": None, "quantity": decimal.Decimal("0")}
+
+
 @app.get("/api/subsidy/policies")
 @login_required(roles=("家属", "社区管理员", "监管人员"))
 def policies():
@@ -700,24 +740,19 @@ def eligible_policies():
     period = (request.args.get("period") or "").strip()
     if not elder_id:
         return jsonify({"ok": False, "msg": "请先选择老人"}), 400
-    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period):
-        return jsonify({"ok": False, "msg": "账期格式应为 YYYY-MM"}), 400
+    try:
+        parse_claim_period(period)
+    except Line5Error as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), 400
 
     def fn(cur):
-        cur.execute("""SELECT e.elder_id, e.name, e.status, e.special_tag,
-                              c.name AS community, c.district
-                         FROM elder e
-                         JOIN community c ON c.community_id = e.community_id
-                        WHERE e.elder_id=%s""", (elder_id,))
-        elder = cur.fetchone()
-        if not elder:
-            raise BizError("老人档案不存在")
+        elder = load_claim_elder(cur, elder_id)
 
-        tags = [t.strip() for t in (elder["special_tag"] or "").split(",") if t.strip()]
+        # 列表与创建申报共用同一套校验；政策是否适用按「账期」判断，而不是按今天判断
         cur.execute("""SELECT p.policy_id, p.district, p.target_type, p.item_id,
-                              p.standard, si.name AS item_name
+                              p.standard, p.effective_from, p.effective_to, si.name AS item_name,
+                              si.unit AS item_unit
                          FROM subsidy_policy p JOIN service_item si ON si.item_id=p.item_id
-                        WHERE CURDATE() BETWEEN p.effective_from AND p.effective_to
                         ORDER BY p.policy_id""")
         policies = cur.fetchall()
 
@@ -727,30 +762,23 @@ def eligible_policies():
 
         candidates, excluded_count = [], 0
         for policy in policies:
-            if policy["district"] != elder["district"] or policy["target_type"] not in tags:
+            if policy["district"] != elder["district"] or policy["target_type"] not in elder["tags"]:
                 excluded_count += 1
                 continue
-            rows = claim_orders_for(cur, elder_id, policy["item_id"], period)
-            orders, invalid_orders = split_claimable_orders(rows)
-            already_claimed = policy["policy_id"] in claimed_policy_ids
-            if already_claimed:
-                reason = "本账期已申报该项"
-            elif not rows:
-                reason = "本账期无该项已完成订单"
-            elif invalid_orders:
-                reason = "订单 " + "、".join(invalid_orders) + " 缺少有效工时记录"
-            else:
-                reason = None
+            verdict = evaluate_policy_for_claim(cur, elder, policy, period, policy["policy_id"] in claimed_policy_ids)
             candidates.append({
                 "policy_id": policy["policy_id"],
                 "district": policy["district"],
                 "target_type": policy["target_type"],
                 "item_name": policy["item_name"],
                 "standard": float(policy["standard"]),
-                "claimable": reason is None,
-                "block_reason": reason,
-                "order_count": len(orders),
-                "order_ids": orders,
+                "unit": policy["item_unit"],                       # 计价单位：次 / 小时
+                "quantity": float(verdict["quantity"]),            # 按单位汇总的数量
+                "amount": None if verdict["amount"] is None else float(verdict["amount"]),
+                "claimable": verdict["block_reason"] is None,
+                "block_reason": verdict["block_reason"],
+                "order_count": len(verdict["orders"]),
+                "order_ids": verdict["orders"],
             })
 
         return {
@@ -785,48 +813,46 @@ def claims():
 @app.post("/api/subsidy/claims")
 @login_required(roles=("社区管理员",))
 def create_claim():
-    """补贴申报：对象类别匹配 + 只统计账期内已完成订单 + 唯一约束防重复申报。"""
+    """补贴申报：后端重新校验对象类别、政策有效期（按账期）与订单工时，金额按计价单位计算。"""
     body = request.get_json(force=True)
-    elder_id, policy_id, period = body["elder_id"], body["policy_id"], body["claim_period"]
+    elder_id, policy_id = int(body["elder_id"]), int(body["policy_id"])
+    period = str(body.get("claim_period") or "").strip()
 
     def fn(cur):
-        cur.execute("""SELECT c.district, e.special_tag FROM elder e
-                        JOIN community c ON c.community_id = e.community_id
-                       WHERE e.elder_id=%s""", (elder_id,))
-        elder = cur.fetchone()
-        if not elder:
-            raise BizError("老人档案不存在")
-        cur.execute("""SELECT p.target_type, p.item_id, p.standard, p.district FROM subsidy_policy p
+        elder = load_claim_elder(cur, elder_id)
+        start, next_start = parse_claim_period(period)
+        cur.execute("""SELECT p.policy_id, p.target_type, p.item_id, p.standard, p.district,
+                              p.effective_from, p.effective_to, si.unit AS item_unit
+                         FROM subsidy_policy p JOIN service_item si ON si.item_id=p.item_id
                         WHERE p.policy_id=%s""", (policy_id,))
         policy = cur.fetchone()
         if not policy:
-            raise BizError("政策不存在或已失效")
+            raise BizError("政策不存在")
         if policy["district"] != elder["district"]:
             raise BizError(f"政策适用区县为「{policy['district']}」，该老人所属区县为「{elder['district']}」")
-        tags = elder["special_tag"] or ""
-        if policy["target_type"] not in [t.strip() for t in tags.split(",") if t.strip()]:
-            raise BizError(f"该老人标签（{tags or '无'}）不符合政策的对象类别「{policy['target_type']}」")
-
-        rows = claim_orders_for(cur, elder_id, policy["item_id"], period)
-        if not rows:
-            raise BizError("该账期内没有符合条件的已完成订单，缺少记录不予申报")
-        orders, invalid_orders = split_claimable_orders(rows)
-        if invalid_orders:
+        if policy["target_type"] not in elder["tags"]:
+            raise BizError(f"该老人标签（{elder['special_tag'] or '无'}）不符合政策的对象类别「{policy['target_type']}」")
+        if not policy_covers_period(policy, start, next_start):
             raise BizError(
-                "以下订单缺少有效工时记录，暂不能申报："
-                + "、".join(invalid_orders)
-            )
+                f"该账期不在政策有效期内（{policy['effective_from']} 至 {policy['effective_to']}），不能申报")
 
-        amount = round(len(orders) * float(policy["standard"]), 2)
-        cur.execute("""INSERT INTO subsidy_claim (elder_id, policy_id, claim_period, amount)
-                       VALUES (%s,%s,%s,%s)""",
-                    (elder_id, policy_id, period, amount))
+        verdict = evaluate_policy_for_claim(cur, elder, policy, period, already_claimed=False)
+        if verdict["block_reason"]:
+            raise BizError(verdict["block_reason"])
+        orders, amount = verdict["orders"], verdict["amount"]
+
+        try:
+            cur.execute("""INSERT INTO subsidy_claim (elder_id, policy_id, claim_period, amount)
+                           VALUES (%s,%s,%s,%s)""",
+                        (elder_id, policy_id, period, amount))
+        except pymysql.err.IntegrityError:
+            raise BizError("该老人在本账期已申报这项补贴，不能重复申报") from None
         claim_id = cur.lastrowid
         cur.executemany(
             "INSERT INTO subsidy_claim_order (claim_id, order_id) VALUES (%s, %s)",
             [(claim_id, oid) for oid in orders],
         )
-        return {"claim_id": claim_id, "amount": amount, "order_ids": orders}
+        return {"claim_id": claim_id, "amount": float(amount), "order_ids": orders}
 
     return jsonify({"ok": True, "data": run_in_transaction(fn)})
 
