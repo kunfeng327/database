@@ -227,3 +227,39 @@ def test_coordinate_range_accepts_bounds(lng, lat):
 def test_coordinate_range_rejects_out_of_bounds(lng, lat):
     with pytest.raises(Line3Error):
         parse_longitude_latitude(lng, lat)
+
+
+# ---------------------------------------------------------------- 前端依赖的查询接口
+def _session(username):
+    """用测试客户端登录，返回 (client, csrf_token)。"""
+    import sys
+    sys.path.insert(0, str(BACKEND))
+    from app import app
+    client = app.test_client()
+    response = client.post("/api/login", json={"username": username, "password": "123456"})
+    assert response.status_code == 200, response.get_json()
+    return client, response.get_json()["data"]["csrf_token"]
+
+
+@pytest.mark.parametrize("username", ["hugong", "shequ"])
+def test_work_hour_and_pending_endpoints_return_fence_reference(username):
+    """前端签退要用工时列表里的服务点坐标，签到要用待签到列表里的坐标；两者都必须能正常返回。"""
+    client, token = _session(username)
+    hours = client.get("/api/line3/work-hours").get_json()
+    assert hours["ok"], hours
+    for row in hours["data"]:
+        assert {"fence_lng", "fence_lat", "fence_radius_km"} <= set(row), row
+
+    pending = client.get("/api/line3/pending-checkin").get_json()
+    assert pending["ok"], pending
+    for row in pending["data"]:
+        assert {"fence_lng", "fence_lat", "fence_radius_km"} <= set(row), row
+        assert row["fence_radius_km"] is not None and row["fence_radius_km"] > 0
+
+
+def test_communities_endpoint_returns_fence_reference():
+    client, _token = _session("shequ")
+    communities = client.get("/api/communities").get_json()
+    assert communities["ok"], communities
+    assert communities["data"][0]["longitude"] is not None
+    assert communities["data"][0]["service_radius_km"] > 0
