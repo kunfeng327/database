@@ -1,57 +1,59 @@
-/* pages.css — 业务页面专用样式（流程图、双栏面板、政策/排名列表）与响应式断点 */
-.workflow { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; }
-.workflow-step { position:relative; padding:14px 12px; border:1px solid var(--border);
-  border-radius:8px; background:linear-gradient(180deg,#fff,var(--primary-lt)); min-height:88px; }
-.workflow-step::after { content:""; position:absolute; top:50%; right:-8px; width:8px;
-  border-top:2px solid var(--primary); }
-.workflow-step:last-child::after { display:none; }
-.workflow-step span { display:inline-flex; align-items:center; justify-content:center;
-  width:23px; height:23px; margin-bottom:9px; border-radius:50%; background:var(--primary);
-  color:#fff; font-size:11px; font-weight:700; }
-.workflow-step b { display:block; font-size:13px; }
-.workflow-step small { display:block; margin-top:4px; color:var(--muted); line-height:1.5; }
-.dashboard-grid { display:grid; grid-template-columns:1.15fr .85fr; gap:18px; align-items:start; }
-.dashboard-grid > .card { min-width:0; }
-.queue-empty { padding:24px 12px; text-align:center; color:var(--muted); }
-.policy-current { display:flex; justify-content:space-between; gap:12px; align-items:center;
-  padding:10px 0; border-bottom:1px solid #eff0f3; }
-.policy-current:last-child { border-bottom:0; }
-.policy-current b { font-size:13px; }
-.policy-current small { display:block; color:var(--muted); margin-top:2px; }
-.policy-money { color:var(--primary-dk); font-weight:700; white-space:nowrap; }
-.quality-rank { display:flex; align-items:center; gap:10px; padding:9px 0;
-  border-bottom:1px solid #eff0f3; }
-.quality-rank:last-child { border-bottom:0; }
-.quality-rank .rank { width:24px; height:24px; border-radius:6px; display:flex;
-  align-items:center; justify-content:center; background:var(--primary-lt);
-  color:var(--primary-dk); font-weight:700; font-size:11px; flex:none; }
-.quality-rank .who { flex:1; min-width:0; }
-.quality-rank .who b { display:block; font-size:13px; overflow:hidden; text-overflow:ellipsis; }
-.quality-rank .who small { display:block; color:var(--muted); margin-top:2px; }
-.quality-score { color:var(--primary-dk); font-weight:700; font-size:17px; }
-.queue-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+/* pages.css — 仅放置确有页面专属需求的样式 */
 
-/* ---------------- 响应式 ---------------- */
-@media (max-width:900px) {
-  .sidebar { width:190px; }
-  .main { margin-left:190px; }
-  .content { padding:18px; }
-  .dashboard-grid { grid-template-columns:1fr; }
+/* 总览：指标条在上，待派单表在下 */
+#tab-dashboard .kpi-strip { margin-bottom: 4px; }
+
+/* 补贴与质量总览：待办与跟踪并排 */
+.narrow-panel { padding: var(--sp-4) var(--sp-5); }
+.list { display: grid; gap: 0; }
+.list-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 12px 0; border-top: 1px solid var(--border);
 }
-@media (max-width:680px) {
-  .sidebar { position:static; width:100%; min-height:auto; }
-  .nav { display:flex; overflow-x:auto; }
-  .nav button { width:auto; min-width:max-content; border-left:0; border-bottom:3px solid transparent; }
-  .nav button.active { border-left:0; border-bottom-color:var(--primary); }
-  .side-user { display:flex; align-items:center; gap:8px; padding:10px 14px; }
-  .side-user b { margin:0; }
-  .side-user button { width:auto; margin:0 0 0 auto; padding:6px 10px; }
-  .main { margin-left:0; }
-  .content { padding:14px; }
-  .topbar { padding:14px 18px; }
-  .card { overflow-x:auto; }
-  .workflow { grid-template-columns:1fr; }
-  .workflow-step::after { top:auto; right:auto; bottom:-8px; left:50%; width:0;
-    height:8px; border-top:0; border-left:2px solid var(--primary); }
-  .workflow-step:last-child::after { display:none; }
+.list-row:first-child { border-top: 0; }
+.list-row b { font-weight: 600; }
+.list-row small { display: block; color: var(--muted); font-size: var(--fs-xs); margin-top: 2px; }
+.list-row .money { font-size: var(--fs-md); font-weight: 600; white-space: nowrap; }
+.rank-list .list-row { padding: 10px 0; }
+.rank-no {
+  width: 28px; height: 28px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; font-size: var(--fs-sm); font-weight: 600;
+  background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border);
 }
+.rank-no.top { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.score { font-size: var(--fs-lg); font-weight: 600; }
+
+/* 可申报补贴：候选列表，单选 */
+.policy-list { display: grid; gap: 10px; }
+.policy-option {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  padding: 12px 16px; border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--surface);
+  transition: border-color var(--t), background var(--t);
+}
+.policy-option:has(input:checked) { border-color: var(--primary); background: var(--primary-tint); }
+.policy-option:has(input:disabled) { opacity: .62; }
+.policy-option input { width: 18px; height: 18px; accent-color: var(--primary); }
+.policy-option b { font-weight: 600; }
+.policy-option .why { display: block; color: var(--muted); font-size: var(--fs-xs); margin-top: 2px; }
+.policy-option .money { font-weight: 600; white-space: nowrap; }
+.policy-option .unit-price { color: var(--muted); font-size: var(--fs-xs); text-align: right; }
+
+/* 签到签退：围栏结果 */
+.fence-ok { color: var(--ok); font-weight: 500; }
+.fence-bad { color: var(--danger); font-weight: 500; }
+
+/* 质量整改跟踪、政策列表并排 */
+#tab-line5 .grid-2 { align-items: start; }
+
+@media (max-width: 1100px) {
+  .grid-2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .form-grid .span-2 { grid-column: auto; }
+  .kpi { padding: 14px 16px; }
+  .table-foot { justify-content: center; }
+  table.data .actions { justify-content: flex-start; }
+}
+
+/* 并排面板各自按内容高度排列，不强行等高 */
+.grid-2 { align-items: start; }

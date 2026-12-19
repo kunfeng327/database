@@ -1,0 +1,61 @@
+/* tokens.css — 全站设计变量：颜色、字号、间距、圆角、阴影、动效时长 */
+:root {
+  color-scheme: light;
+
+  /* 品牌：青绿主色（按钮 / 选中 / 焦点），亮青只用于标识与图标 */
+  --primary: #0b7a64;
+  --primary-strong: #095f4e;
+  --primary-bright: #1abb9c;
+  --primary-tint: #e2f2ed;
+  --primary-ink: #0a6a57;
+
+  /* 中性层：由主色调出的冷暖适中的灰 */
+  --bg: #f3f5f3;
+  --sidebar-bg: #e8efe9;
+  --sidebar-text: #42524b;
+  --surface: #ffffff;
+  --surface-2: #f7f9f7;
+  --border: #dbe2de;
+  --border-strong: #c3cdc7;
+  --text: #1b2521;
+  --text-2: #4b5953;
+  --muted: #66746e;
+  --on-primary: #ffffff;
+
+  /* 语义色：文字色与其浅底成对使用 */
+  --ok: #1d6f3a;        --ok-bg: #e4f2e8;
+  --warn: #85520a;      --warn-bg: #fcefd6;
+  --info: #1b5a9c;      --info-bg: #e5eefa;
+  --violet: #63409a;    --violet-bg: #efe9f8;
+  --danger: #b3261e;    --danger-bg: #fbe6e4;
+  --neutral: #56625c;   --neutral-bg: #eceff0;
+
+  /* 字号：固定 rem 阶梯 */
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-base: 0.9375rem;
+  --fs-md: 1.0625rem;
+  --fs-lg: 1.375rem;
+  --fs-xl: 1.875rem;
+  --fs-num: 2rem;
+  --font: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* 间距 */
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px;  --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;  --sp-10: 40px;
+
+  /* 圆角：一种圆角语言 */
+  --r-sm: 8px;      /* 标签、小控件 */
+  --r-ctl: 10px;    /* 按钮、输入框 */
+  --r-md: 14px;     /* 面板内分组、导航项 */
+  --r-lg: 18px;     /* 卡片、对话框 */
+  --r-pill: 999px;  /* 胶囊徽标、区块切换 */
+
+  /* 阴影：带偏移与柔和模糊 */
+  --shadow-1: 0 1px 2px rgba(18, 40, 33, .05), 0 3px 12px rgba(18, 40, 33, .05);
+  --shadow-2: 0 2px 6px rgba(16, 32, 27, .08), 0 14px 36px rgba(16, 32, 27, .16);
+
+  --sidebar-w: 248px;
+  --content-w: 1240px;
+  --t: 150ms;                 /* 状态切换时长；只过渡颜色，不做位移 */
+}

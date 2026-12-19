@@ -4,343 +4,428 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>社区居家养老智慧服务平台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230b7a64'/%3E%3Cpath d='M8 14l8-7 8 7M10.5 12.5V23h11V12.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/css/tokens.css">
 <link rel="stylesheet" href="/assets/css/base.css">
+<link rel="stylesheet" href="/assets/css/layout.css">
 <link rel="stylesheet" href="/assets/css/components.css">
 <link rel="stylesheet" href="/assets/css/pages.css">
 </head>
 <body>
 
-<!-- ================= 登录页 ================= -->
+<!-- 图标：自绘 1.75 描边圆头，全站统一 -->
+<svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5"/><path fill="currentColor" stroke="none" d="M12 17.6s-3-1.9-3-4c0-1.1.9-2 2-2 .5 0 .8.2 1 .6.2-.4.5-.6 1-.6 1.1 0 2 .9 2 2 0 2.1-3 4-3 4z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20c0-3.9 3.4-6.5 7.5-6.5s7.5 2.6 7.5 6.5"/></symbol>
+  <symbol id="i-orders" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2.5"/><rect x="9" y="2.5" width="6" height="3.5" rx="1.2"/><path d="M9 11.5h6M9 15.5h4"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-coins" viewBox="0 0 24 24"><circle cx="9" cy="9" r="5.5"/><path d="M14.2 7.6a5.5 5.5 0 1 1-6.6 6.6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 7.9-7.5 9.5-4.3-1.6-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2 4.3-4.4"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3.5 12h4l2.5-6 4 12 2.5-6h4"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h4a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 19 20h-4"/><path d="M10 8l-4 4 4 4M6 12h10"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.2-4.2"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s6.5-5.6 6.5-10.5a6.5 6.5 0 1 0-13 0C5.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 15.5H3z"/><path d="M12 10v4M12 17.2v.1"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5l3 1.8"/></symbol>
+</svg>
+
+<!-- ================= 登录 ================= -->
 <div id="login-view">
-  <div class="login-card">
-    <h1>社区居家养老智慧服务平台</h1>
-    <div class="sub">数据库系统课程设计演示 · 按角色登录（RBAC）</div>
-    <label>账号</label><input id="lg-user" placeholder="请输入账号">
-    <label>密码</label><input id="lg-pass" type="password" placeholder="请输入密码">
-    <button class="btn-login" onclick="doLogin()">登 录</button>
-    <div class="demo-accounts">
-      <p>演示账号（密码均为 123456，点击自动填充）：</p>
-      <span class="chip" onclick="fillLogin('shequ')">社区管理员</span>
-      <span class="chip" onclick="fillLogin('jiashu')">家属·陈桂香家</span>
-      <span class="chip" onclick="fillLogin('jiashu2')">家属·李淑珍家</span>
-      <span class="chip" onclick="fillLogin('hugong')">护工·王秀兰</span>
-      <span class="chip" onclick="fillLogin('jigou')">机构负责人</span>
-      <span class="chip" onclick="fillLogin('jianguan')">监管人员</span>
+  <div class="login-hero">
+    <div>
+      <div class="brand-lockup"><span class="brand-mark"><svg class="ico" aria-hidden="true"><use href="#i-home"/></svg></span><span>数据库系统课程设计</span></div>
+      <h1>社区居家养老智慧服务平台</h1>
+      <p class="lead">六个角色，一条闭环。</p>
+    </div>
+    <ol class="flow" aria-label="业务闭环">
+      <li>建档</li><li>评估</li><li>下单</li><li>派单</li><li>服务</li><li>补贴</li>
+    </ol>
+  </div>
+  <div class="login-form-side">
+    <div class="login-card">
+      <h2>登录</h2>
+      <p class="sub">按角色进入对应的工作台</p>
+      <form id="login-form" class="login-fields">
+        <div class="field">
+          <label for="lg-user">账号</label>
+          <input id="lg-user" name="username" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="lg-pass">密码</label>
+          <input id="lg-pass" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <button class="btn lg login-submit" type="submit">登录</button>
+        <p class="form-error" id="login-error" role="alert"></p>
+      </form>
+      <div class="demo-accounts">
+        <p>演示账号 · 密码均为 123456 · 点击直接登录</p>
+        <div class="demo-grid" id="demo-accounts"></div>
+      </div>
     </div>
   </div>
 </div>
 
 <!-- ================= 应用 ================= -->
-<div id="app-view">
+<div id="app-view" hidden>
   <aside class="sidebar">
-    <div class="brand"><b>智慧养老平台</b><span>elder care platform</span></div>
-    <nav class="nav" id="nav"></nav>
-    <div class="side-user">
-      <b id="u-name"></b><span id="u-role"></span>
-      <button onclick="doLogout()">退出登录</button>
+    <div class="brand">
+      <span class="brand-mark"><svg class="ico" aria-hidden="true"><use href="#i-home"/></svg></span>
+      <div><b>智慧养老服务平台</b><span>社区居家养老</span></div>
     </div>
+    <nav class="nav" id="nav" aria-label="主导航"></nav>
   </aside>
-  <div class="main">
-    <div class="topbar">
-      <div><div class="pre">ELDER CARE PLATFORM</div><h2 id="page-title">总览</h2></div>
-      <span class="role-badge" id="role-badge"></span>
-    </div>
-    <div class="content">
 
-      <section id="tab-dashboard" class="hide">
-        <div class="stats" id="stat-cards"></div>
-        <div class="card">
-          <h3>待派单订单<small>视图 v_pending_dispatch_orders，30 分钟未接单标记超时</small></h3>
-          <table id="pending-table"><thead><tr>
-            <th>订单号</th><th>老人</th><th>社区</th><th>服务项目</th><th>预约时间</th>
-            <th>等待(分钟)</th><th>超时标志</th></tr></thead><tbody></tbody></table>
+  <div class="main">
+    <header class="topbar">
+      <h1 id="page-title"></h1>
+      <div class="who">
+        <span class="badge tone-primary" id="user-role"></span>
+        <b id="user-name"></b>
+        <button class="btn ghost sm" id="btn-logout" type="button"><svg class="ico sm" aria-hidden="true"><use href="#i-logout"/></svg>退出</button>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- 总览 -->
+      <section id="tab-dashboard" class="tab-section" role="tabpanel" aria-label="总览" hidden>
+        <div class="kpi-strip" id="stat-cards"></div>
+        <div class="panel" id="pending-panel" hidden>
+          <div class="panel-head"><h2>待派单订单</h2></div>
+          <table class="data" id="pending-table"></table>
         </div>
       </section>
 
-      <section id="tab-elders" class="hide">
-        <div class="card">
-          <h3>老人档案 · 能力评估 · 照护计划<small>视图 v_elder_assessment_plan，身份证脱敏</small></h3>
-          <table id="elder-table"><thead><tr>
-            <th>编号</th><th>姓名</th><th>年龄</th><th>社区</th><th>身份证(脱敏)</th>
-            <th>特殊标签</th><th>能力等级</th><th>评估到期</th><th>状态</th><th>生效计划</th><th id="elder-action-th">操作</th></tr></thead><tbody></tbody></table>
+      <!-- 老人档案 -->
+      <section id="tab-elders" class="tab-section" role="tabpanel" aria-label="老人档案" hidden>
+        <div class="blocks" role="tablist" aria-label="老人档案区块">
+          <button type="button" role="tab" data-block="profile">档案与评估</button>
+          <button type="button" role="tab" data-block="plans">照护计划</button>
+          <button type="button" role="tab" data-block="reports">社区报表</button>
         </div>
-        <div class="card" id="elder-form-card">
-          <h3 id="elder-form-title">新建老人档案</h3>
-          <form class="inline" id="elder-form">
-            <input type="hidden" id="e-id">
-            <div class="field"><label>姓名</label><input id="e-name" maxlength="30" required></div>
-            <div class="field"><label>身份证号</label><input id="e-idcard" maxlength="18" required></div>
-            <div class="field"><label>出生日期</label><input id="e-birth" type="date" required></div>
-            <div class="field"><label>性别</label><select id="e-gender"><option>男</option><option>女</option></select></div>
-            <div class="field" style="min-width:220px"><label>居住地址</label><input id="e-address" maxlength="100" required></div>
-            <div class="field"><label>所属社区</label><select id="e-community" required></select></div>
-            <div class="field"><label>监护人姓名</label><input id="e-guardian-name" maxlength="30" required></div>
-            <div class="field"><label>监护人电话</label><input id="e-guardian-phone" maxlength="11" required></div>
-            <div class="field"><label>特殊标签（多选）</label>
-              <select id="e-tags" multiple size="4">
-                <option>独居</option><option>失能</option><option>低保</option><option>高龄</option>
-              </select></div>
-            <div class="field"><label>档案状态</label>
-              <select id="e-status"><option>正常</option><option>暂停服务</option><option>注销</option></select></div>
-            <button class="btn" type="submit" id="e-submit">新建档案</button>
-            <button class="btn ghost" type="button" id="e-cancel" style="display:none" onclick="resetElderForm()">取消编辑</button>
-          </form>
-        </div>
-        <div class="card" id="care-plan-card">
-          <h3 id="care-plan-title">照护计划</h3>
-          <div id="care-plan-form-wrap">
-            <form class="inline" id="care-plan-form">
-              <input type="hidden" id="p-id">
-              <div class="field"><label>老人</label><select id="p-elder" required></select></div>
-              <div class="field"><label>服务包名称</label><select id="p-package" required></select></div>
-              <div class="field"><label>服务频次</label><input id="p-frequency" maxlength="50" placeholder="例如：每周3次" required></div>
-              <div class="field"><label>开始日期</label><input id="p-start" type="date" required></div>
-              <div class="field"><label>结束日期</label><input id="p-end" type="date" required></div>
-              <div class="field"><label>责任护工</label><select id="p-caregiver"><option value="">无指定护工</option></select></div>
-              <div class="field"><label>状态</label><select id="p-status"><option>生效</option><option>暂停</option><option>结束</option></select></div>
-              <button class="btn" type="submit" id="p-submit">新建计划</button>
-              <button class="btn ghost" type="button" id="p-cancel" style="display:none" onclick="resetCarePlanForm()">取消编辑</button>
+
+        <div class="block" role="tabpanel" data-block="profile">
+          <div class="op-panel" id="elder-form-panel" hidden>
+            <div class="op-panel-head"><h2>老人档案</h2><button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+            <div class="op-panel-body">
+              <form id="elder-form" class="form-grid">
+                <input type="hidden" id="e-id" name="elder_id">
+                <div class="field"><label for="e-name">姓名</label><input id="e-name" name="name" maxlength="30" required></div>
+                <div class="field"><label for="e-idcard">身份证号</label><input id="e-idcard" name="id_card" maxlength="18" required></div>
+                <div class="field"><label for="e-birth">出生日期</label><input id="e-birth" name="birth_date" type="date" required></div>
+                <div class="field"><label for="e-gender">性别</label><select id="e-gender" name="gender"><option>男</option><option>女</option></select></div>
+                <div class="field span-2"><label for="e-address">居住地址</label><input id="e-address" name="address" maxlength="100" required></div>
+                <div class="field"><label for="e-community">所属社区</label><select id="e-community" name="community_id" required></select></div>
+                <div class="field"><label for="e-guardian-name">监护人</label><input id="e-guardian-name" name="guardian_name" maxlength="30" required></div>
+                <div class="field"><label for="e-guardian-phone">监护人电话</label><input id="e-guardian-phone" name="guardian_phone" maxlength="11" inputmode="numeric" required></div>
+                <div class="field"><label for="e-tags">特殊标签</label><select id="e-tags" name="special_tag" multiple><option>独居</option><option>失能</option><option>低保</option><option>高龄</option></select></div>
+                <div class="field"><label for="e-status">档案状态</label><select id="e-status" name="status"><option>正常</option><option>暂停服务</option><option>注销</option></select></div>
+                <div class="form-actions wide">
+                  <button class="btn" type="submit" id="e-submit">新建档案</button>
+                  <span class="form-error" id="elder-form-error" role="alert"></span>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="panel" id="elder-list-panel">
+            <div class="panel-head">
+              <h2>老人档案</h2>
+              <button class="btn" type="button" id="btn-new-elder"><svg class="ico sm" aria-hidden="true"><use href="#i-plus"/></svg>新建档案</button>
+            </div>
+            <table class="data" id="elder-table"></table>
+          </div>
+
+          <div class="panel" id="assess-panel">
+            <div class="panel-head">
+              <h2>能力评估</h2>
+              <div class="field" id="assess-elder-field"><label for="a-elder">选择老人</label><select id="a-elder"></select></div>
+            </div>
+            <div id="assess-alert"></div>
+            <table class="data" id="assess-table"></table>
+            <form id="assess-form" class="form-grid" style="margin-top:16px">
+              <div class="field"><label for="a-scale">量表</label><select id="a-scale" name="scale"><option>ADL</option><option>简易智能状态</option></select></div>
+              <div class="field"><label for="a-score">得分（0–100）</label><input id="a-score" name="score" type="number" min="0" max="100" required></div>
+              <div class="form-actions"><button class="btn" type="submit">录入评估</button></div>
             </form>
           </div>
-          <table style="margin-top:14px"><thead><tr>
-            <th>计划号</th><th>老人</th><th>服务包</th><th>频次</th><th>开始日期</th><th>结束日期</th>
-            <th>责任护工</th><th>状态</th><th id="care-plan-action-th">操作</th></tr></thead>
-            <tbody id="care-plan-table"></tbody></table>
         </div>
-        <div class="card">
-          <h3 id="assess-title">能力评估记录<small id="assess-sub">评估结果一年有效，到期须复评，逾期自动暂停派单</small></h3>
-          <div id="assess-alert"></div>
-          <div class="field" id="assess-elder-field" style="margin:10px 0 12px; max-width:260px">
-            <label>选择老人</label><select id="a-elder"></select></div>
-          <table id="assess-table"><thead><tr>
-            <th>量表</th><th>得分</th><th>能力等级</th><th>评估员</th><th>评估日期</th>
-            <th>有效期至</th><th>剩余天数</th><th>状态</th></tr></thead><tbody></tbody></table>
-          <form class="inline" id="assess-form-card" style="margin-top:16px">
-            <div class="field"><label>评估量表</label>
-              <select id="a-scale"><option>ADL</option><option>简易智能状态</option></select></div>
-            <div class="field"><label>得分(0-100)</label><input id="a-score" type="number" min="0" max="100" style="width:110px"></div>
-            <button class="btn" type="submit">录入评估（等级自动核定）</button>
-          </form>
-        </div>
-        <div class="card" id="unassessed-solitary-card">
-          <h3>独居老人未评估清单<small>视图 v_unassessed_solitary · 安排上门评估或复评</small></h3>
-          <table id="unassessed-solitary-table"><thead><tr>
-            <th>编号</th><th>姓名</th><th>年龄</th><th>社区</th><th>身份证(脱敏)</th><th>标签</th>
-            <th>上次评估</th><th>评估到期</th><th>评估状态</th><th>监护人</th><th>联系电话</th>
-          </tr></thead><tbody></tbody></table>
-        </div>
-        <div class="card" id="community-distribution-card">
-          <h3>各社区能力等级分布<small>视图 v_community_ability_distribution · 按最新评估统计</small></h3>
-          <table id="community-distribution-table"><thead><tr>
-            <th>社区</th><th>区县</th><th>在档人数</th><th>能力完好</th><th>轻度失能</th>
-            <th>中度失能</th><th>重度失能</th><th>未评估</th><th>失能占比</th>
-          </tr></thead><tbody></tbody></table>
-        </div>
-      </section>
 
-      <section id="tab-orders" class="hide">
-        <div class="card" id="order-form-card">
-          <h3 id="order-form-title">下单<small>应用层校验：档案正常 + 评估在有效期内</small></h3>
-          <form class="inline" id="order-form">
-            <div class="field" id="f-elder-field"><label>老人</label><select id="f-elder"></select></div>
-            <div class="field"><label>服务项目</label><select id="f-item"></select></div>
-            <div class="field"><label>预约时间</label><input type="datetime-local" id="f-time"></div>
-            <div class="field" id="f-channel-field"><label>渠道</label>
-              <select id="f-channel"><option>家属端</option><option>电话</option><option>社区代下单</option></select></div>
-            <button class="btn" type="submit">提交订单</button>
-          </form>
+        <div class="block" role="tabpanel" data-block="plans">
+          <div class="op-panel" id="plan-form-panel" hidden>
+            <div class="op-panel-head"><h2>照护计划</h2><button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+            <div class="op-panel-body">
+              <form id="care-plan-form" class="form-grid">
+                <input type="hidden" id="p-id" name="plan_id">
+                <div class="field"><label for="p-elder">老人</label><select id="p-elder" name="elder_id" required></select></div>
+                <div class="field"><label for="p-package">服务包</label><select id="p-package" name="package_name" required></select></div>
+                <div class="field"><label for="p-frequency">服务频次</label><input id="p-frequency" name="frequency" maxlength="50" placeholder="如：每周 3 次" required></div>
+                <div class="field"><label for="p-start">开始日期</label><input id="p-start" name="start_date" type="date" required></div>
+                <div class="field"><label for="p-end">结束日期</label><input id="p-end" name="end_date" type="date" required></div>
+                <div class="field"><label for="p-caregiver">责任护工</label><select id="p-caregiver" name="caregiver_id"></select></div>
+                <div class="field"><label for="p-status">状态</label><select id="p-status" name="status"><option>生效</option><option>暂停</option><option>结束</option></select></div>
+                <div class="form-actions wide">
+                  <button class="btn" type="submit" id="p-submit">新建计划</button>
+                  <span class="form-error" id="plan-form-error" role="alert"></span>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>照护计划</h2>
+              <button class="btn" type="button" id="btn-new-plan"><svg class="ico sm" aria-hidden="true"><use href="#i-plus"/></svg>新建计划</button>
+            </div>
+            <table class="data" id="care-plan-table"></table>
+          </div>
         </div>
-        <div class="card" id="action-panel">
-          <h3 id="action-title">操作</h3>
-          <div id="action-body"></div>
-        </div>
-        <div class="card">
-          <h3 id="orders-title">服务订单</h3>
-          <table id="order-table"><thead><tr>
-            <th>订单号</th><th>老人</th><th>项目</th><th>预约时间</th><th>渠道</th>
-            <th>金额</th><th>状态</th><th>护工</th><th>操作</th></tr></thead><tbody></tbody></table>
-        </div>
-      </section>
 
-      <section id="tab-line5" class="hide">
-        <div class="stats" id="line5-metrics"></div>
-        <div class="card">
-          <h3>补贴与质量监管闭环<small>申报防重、分级审核、抽查整改、拨付留痕</small></h3>
-          <div class="workflow">
-            <div class="workflow-step"><span>1</span><b>汇总申报</b>
-              <small>社区按账期汇总已完成服务订单</small></div>
-            <div class="workflow-step"><span>2</span><b>街道审核</b>
-              <small>核验区县、对象类别和订单追溯</small></div>
-            <div class="workflow-step"><span>3</span><b>民政终审</b>
-              <small>审核通过后进入待拨付队列</small></div>
-            <div class="workflow-step"><span>4</span><b>质量抽查</b>
-              <small>按比例回访订单或护工服务</small></div>
-            <div class="workflow-step"><span>5</span><b>拨付并整改</b>
-              <small>补贴拨付留痕，问题整改闭环</small></div>
+        <div class="block" role="tabpanel" data-block="reports">
+          <div class="panel" id="unassessed-solitary-panel">
+            <h2>独居老人未评估清单</h2>
+            <table class="data" id="unassessed-solitary-table"></table>
           </div>
-        </div>
-        <div class="dashboard-grid">
-          <div class="card">
-            <h3>监管待办<small>按审核、拨付和整改状态实时汇总</small></h3>
-            <table id="line5-claim-queue"><thead><tr>
-              <th>申报号</th><th>老人</th><th>账期</th><th>金额</th><th>当前环节</th><th>操作</th>
-            </tr></thead><tbody></tbody></table>
-          </div>
-          <div class="card">
-            <h3>整改跟踪<small>未完成整改将限制护工接单</small></h3>
-            <div id="line5-rectify-queue"></div>
-          </div>
-        </div>
-        <div class="dashboard-grid">
-          <div class="card">
-            <h3>当前有效补贴政策<small>区县、对象类别与服务项目匹配</small></h3>
-            <div id="line5-policy-list"></div>
-          </div>
-          <div class="card">
-            <h3>护工质量画像<small>抽查均分与未完成整改联动</small></h3>
-            <div id="line5-quality-ranking"></div>
+          <div class="panel" id="community-distribution-panel">
+            <h2>各社区能力等级分布</h2>
+            <table class="data" id="community-distribution-table"></table>
           </div>
         </div>
       </section>
 
-      <section id="tab-subsidy" class="hide">
-        <div class="card" id="claim-form-card">
-          <h3>发起补贴申报<small>已按「老人 + 账期」筛出可申报政策（区县、对象类别、账期订单、重复申报四项校验）</small></h3>
-          <form class="inline" id="claim-form">
-            <div class="field"><label>老人</label><select id="c-elder"></select></div>
-            <div class="field"><label>可申报补贴（自动匹配）</label><select id="c-policy"></select></div>
-            <div class="field"><label>账期(YYYY-MM)</label><input id="c-period" placeholder="2026-10"></div>
-            <button class="btn" id="claim-submit" type="submit">生成申报</button>
-          </form>
-          <p class="form-hint" id="c-policy-hint"></p>
+      <!-- 订单 -->
+      <section id="tab-orders" class="tab-section" role="tabpanel" aria-label="订单" hidden>
+        <div class="blocks" role="tablist" aria-label="订单区块">
+          <button type="button" role="tab" data-block="list">订单</button>
+          <button type="button" role="tab" data-block="create">下单</button>
         </div>
-        <div class="card">
-          <h3>申报与拨付进度<small>视图 v_claim_progress</small></h3>
-          <table id="claim-table"><thead><tr>
-            <th>申报号</th><th>老人</th><th>区县</th><th>对象类别</th><th>补贴项目</th>
-            <th>账期</th><th>金额</th><th>审核状态</th><th>拨付状态</th><th>审核人</th><th id="claim-act-th">操作</th></tr></thead><tbody></tbody></table>
-        </div>
-      </section>
-
-      <section id="tab-quality" class="hide">
-        <div class="card" id="quality-random-card">
-          <h3>按比例随机抽查<small>从已完成且有当前派单护工的订单中抽取</small></h3>
-          <form class="inline" id="quality-random-form">
-            <div class="field"><label>抽查比例</label>
-              <input id="q-rate" type="number" min="1" max="100" value="30" style="width:110px"></div>
-            <div class="field"><label>抽查方式</label>
-              <select id="q-random-method"><option>电话回访</option><option>上门核查</option></select></div>
-            <button class="btn" type="submit">生成抽查任务</button>
-          </form>
-        </div>
-        <div class="card" id="quality-form-card">
-          <h3>录入质量抽查<small>低分或存在问题时自动进入整改</small></h3>
-          <form class="inline" id="quality-form">
-            <div class="field"><label>抽查对象</label>
-              <select id="q-target-type"><option value="order">已完成订单</option><option value="caregiver">护工</option></select></div>
-            <div class="field" id="q-order-field"><label>订单</label><select id="q-order"></select></div>
-            <div class="field hide" id="q-caregiver-field"><label>护工</label><select id="q-caregiver"></select></div>
-            <div class="field"><label>方式</label>
-              <select id="q-method"><option>电话回访</option><option>上门核查</option></select></div>
-            <div class="field"><label>评分</label><input id="q-score" type="number" min="0" max="100" style="width:100px"></div>
-            <div class="field"><label>问题标签</label><input id="q-issues" placeholder="多个问题用逗号分隔"></div>
-            <div class="field" style="flex:1;min-width:240px"><label>整改要求</label><input id="q-requirement" placeholder="无问题可留空"></div>
-            <button class="btn" type="submit">保存抽查结果</button>
-          </form>
-        </div>
-        <div class="card" id="quality-action-panel">
-          <h3 id="quality-action-title">抽查操作</h3>
-          <div id="quality-action-body"></div>
-        </div>
-        <div class="card">
-          <h3>质量抽查与整改<small>视图 v_quality_inspection_summary，未完成整改限制派单</small></h3>
-          <p class="inline-note">待整改和整改中的护工会被数据库触发器拦截，整改结果提交后才恢复接单。</p>
-          <table id="quality-table"><thead><tr>
-            <th>编号</th><th>订单 / 老人</th><th>护工</th><th>方式</th><th>评分</th>
-            <th>问题</th><th>整改状态</th><th>整改要求 / 结果</th><th>抽查人</th><th>操作</th></tr></thead><tbody></tbody></table>
-        </div>
-      </section>
-
-      <section id="tab-ops" class="hide">
-        <div class="card">
-          <h3>存储过程 sp_pause_expired_plans<small>评估到期 → 照护计划自动暂停</small></h3>
-          <p class="muted" style="margin-bottom:10px">下表为将被暂停的「生效」计划（老人最新评估已过期）：</p>
-          <table id="expired-table"><thead><tr>
-            <th>计划号</th><th>老人</th><th>服务包</th><th>当前状态</th><th>评估到期日</th></tr></thead><tbody></tbody></table>
-          <p style="margin-top:12px"><button class="btn warn" id="btn-pause">执行存储过程：暂停过期计划</button></p>
-        </div>
-      </section>
-
-<section id="tab-schedules" class="hide">
-        <!-- 1. 护工上门签到 / 离场签退工作台（护工 & 社区管理员可见） -->
-        <div class="card" id="l3-checkin-card">
-          <h3>护工上门签到与离场签退<small>触发器 tr_work_hour_before_update 自动校验电子围栏并折算 valid_hours</small></h3>
-          <form class="inline" id="l3-checkin-form">
-            <div class="field" style="min-width:260px"><label>待上门派单</label><select id="l3-dispatch"></select></div>
-            <div class="field"><label>签到时间</label><input type="datetime-local" id="l3-in-time" required></div>
-            <div class="field" style="min-width:200px"><label>签到GPS位置</label><input id="l3-in-loc" placeholder="例如：海淀区中关村街道12号" required></div>
-            <button class="btn" type="submit">确认上门签到</button>
-          </form>
-          <table style="margin-top:14px" id="l3-wh-table"><thead><tr>
-            <th>工时号</th><th>订单/老人</th><th>服务项目</th><th>护工</th><th>签到时间</th>
-            <th>签退时间</th><th>围栏校验</th><th>有效工时(h)</th><th>认定状态</th><th>操作</th>
-          </tr></thead><tbody></tbody></table>
-        </div>
-
-        <!-- 2. 机构批量排班与单条排班（机构负责人 & 社区管理员可见） -->
-        <div class="card" id="l3-batch-card">
-          <h3>护工排班管理<small>存储过程 sp_batch_create_schedule 批量排班 · 触发器拦截同日全天/半天冲突</small></h3>
-          <form class="inline" id="l3-batch-form">
-            <div class="field"><label>选择护工</label><select id="l3-cg-select" required></select></div>
-            <div class="field"><label>开始日期</label><input type="date" id="l3-start-date" required></div>
-            <div class="field"><label>结束日期</label><input type="date" id="l3-end-date" required></div>
-            <div class="field"><label>班次时段</label>
-              <select id="l3-shift"><option>全天</option><option>上午</option><option>下午</option></select></div>
-            <div class="field"><label>单日可接单量</label><input type="number" id="l3-cap" value="4" min="1" max="10" style="width:90px" required></div>
-            <button class="btn" type="submit">批量生成排班</button>
-          </form>
-        </div>
-
-        <!-- 3. 护工排班与接单余量（视图 v_schedule_capacity） -->
-        <div class="card">
-          <h3>护工排班与接单余量<small>视图 v_schedule_capacity（排班不重叠，已接单量 ≤ 可接单量）</small></h3>
-          <table id="sched-table"><thead><tr>
-            <th>护工</th><th>证书类型</th><th>证书到期</th><th>日期</th><th>班次</th>
-            <th>已接/可接</th><th>余量</th></tr></thead><tbody></tbody></table>
-        </div>
-
-        <!-- 4. 证书临期预警 & 月度有效工时汇总 -->
-        <div class="dashboard-grid" id="l3-bottom-grid">
-          <div class="card" id="l3-warn-card">
-            <h3>护工证书有效期预警<small>视图 v_caregiver_cert_warning（已过期或30天内到期）</small></h3>
-            <table id="l3-warn-table"><thead><tr>
-              <th>护工</th><th>机构</th><th>证书类型/等级</th><th>到期日</th><th>剩余天数</th><th>预警状态</th>
-            </tr></thead><tbody></tbody></table>
+        <div class="block" role="tabpanel" data-block="list">
+          <div class="op-panel" id="order-op-panel" hidden>
+            <div class="op-panel-head"><h2></h2><button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+            <div class="op-panel-body"></div>
           </div>
-          <div class="card">
-            <h3>护工有效工时与服务单量汇总<small>多表聚合统计 · 触发器实时累加 total_hours</small></h3>
-            <table id="l3-summary-table"><thead><tr>
-              <th>护工</th><th>所属机构</th><th>已认定单量</th><th>汇总有效工时(h)</th><th>档案累计时长(h)</th>
-            </tr></thead><tbody></tbody></table>
+          <div class="panel">
+            <div class="panel-head"><h2 id="orders-title">服务订单</h2></div>
+            <table class="data" id="order-table"></table>
+          </div>
+        </div>
+        <div class="block" role="tabpanel" data-block="create">
+          <div class="panel">
+            <h2>下单</h2>
+            <form id="order-form" class="form-grid">
+              <div class="field" id="f-elder-field"><label for="f-elder">老人</label><select id="f-elder" name="elder_id"></select></div>
+              <div class="field span-2"><label for="f-item">服务项目</label><select id="f-item" name="item_id"></select></div>
+              <div class="field"><label for="f-time">预约时间</label><input id="f-time" name="appoint_time" type="datetime-local" required></div>
+              <div class="field" id="f-channel-field"><label for="f-channel">渠道</label><select id="f-channel" name="channel"><option>家属端</option><option>电话</option><option>社区代下单</option></select></div>
+              <div class="form-actions wide">
+                <button class="btn" type="submit">提交订单</button>
+                <span class="form-error" id="order-form-error" role="alert"></span>
+              </div>
+            </form>
           </div>
         </div>
       </section>
 
-    </div>
+      <!-- 排班与打卡 -->
+      <section id="tab-schedules" class="tab-section" role="tabpanel" aria-label="排班与打卡" hidden>
+        <div class="blocks" role="tablist" aria-label="排班区块">
+          <button type="button" role="tab" data-block="checkin">签到签退</button>
+          <button type="button" role="tab" data-block="manage">排班管理</button>
+          <button type="button" role="tab" data-block="grid">排班余量</button>
+          <button type="button" role="tab" data-block="summary">预警与工时</button>
+        </div>
+
+        <div class="block" role="tabpanel" data-block="checkin">
+          <div class="op-panel" id="checkout-panel" hidden>
+            <div class="op-panel-head"><h2>签退</h2><button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+            <div class="op-panel-body"></div>
+          </div>
+          <div class="panel" id="checkin-panel">
+            <h2>上门签到</h2>
+            <form id="checkin-form" class="form-grid">
+              <div class="field span-2"><label for="l3-dispatch">待上门派单</label><select id="l3-dispatch" name="dispatch_id"></select></div>
+              <div class="field"><label for="l3-in-time">签到时间</label><input id="l3-in-time" name="checkin_time" type="datetime-local" required></div>
+              <div class="field"><label for="l3-in-loc">位置说明（选填）</label><input id="l3-in-loc" name="checkin_location" maxlength="100" placeholder="如：3 号楼 2 单元门口"></div>
+              <div class="field wide"><span class="label">签到定位</span><div class="locate" id="checkin-locate"></div></div>
+              <div class="form-actions wide">
+                <button class="btn" type="submit" id="checkin-submit">确认签到</button>
+                <span class="form-error" id="checkin-error" role="alert"></span>
+              </div>
+            </form>
+          </div>
+          <div class="panel">
+            <h2>工时记录</h2>
+            <table class="data" id="wh-table"></table>
+          </div>
+        </div>
+
+        <div class="block" role="tabpanel" data-block="manage">
+          <div class="panel">
+            <h2>批量排班</h2>
+            <form id="batch-form" class="form-grid">
+              <div class="field span-2"><label for="l3-cg">护工</label><select id="l3-cg" name="caregiver_id" required></select></div>
+              <div class="field"><label for="l3-start-date">开始日期</label><input id="l3-start-date" name="start_date" type="date" required></div>
+              <div class="field"><label for="l3-end-date">结束日期</label><input id="l3-end-date" name="end_date" type="date" required></div>
+              <div class="field"><label for="l3-shift">班次</label><select id="l3-shift" name="shift"><option>全天</option><option>上午</option><option>下午</option></select></div>
+              <div class="field"><label for="l3-cap">单日可接单量</label><input id="l3-cap" name="capacity" type="number" min="1" max="10" value="4" required></div>
+              <div class="form-actions wide">
+                <button class="btn" type="submit">生成排班</button>
+                <span class="form-error" id="batch-error" role="alert"></span>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="block" role="tabpanel" data-block="grid">
+          <div class="panel">
+            <h2>排班与接单余量</h2>
+            <table class="data" id="sched-table"></table>
+          </div>
+        </div>
+
+        <div class="block" role="tabpanel" data-block="summary">
+          <div class="panel" id="cert-warn-panel">
+            <h2>证书有效期预警</h2>
+            <table class="data" id="warn-table"></table>
+          </div>
+          <div class="panel">
+            <h2>护工工时汇总</h2>
+            <table class="data" id="summary-table"></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 补贴 -->
+      <section id="tab-subsidy" class="tab-section" role="tabpanel" aria-label="补贴" hidden>
+        <div class="blocks" role="tablist" aria-label="补贴区块">
+          <button type="button" role="tab" data-block="claim">发起申报</button>
+          <button type="button" role="tab" data-block="records">申报记录</button>
+        </div>
+        <div class="block" role="tabpanel" data-block="claim">
+          <div class="panel">
+            <h2>发起补贴申报</h2>
+            <form id="claim-form" class="form-grid">
+              <div class="field"><label for="c-elder">老人</label><select id="c-elder" name="elder_id"></select></div>
+              <div class="field"><label for="c-period">账期</label><input id="c-period" name="claim_period" type="month" required></div>
+            </form>
+            <p class="sub" id="eligible-summary" style="margin-top:14px" aria-live="polite"></p>
+            <div class="policy-list" id="policy-list" role="radiogroup" aria-label="可申报补贴" style="margin-top:12px"></div>
+            <div class="form-actions" style="margin-top:16px">
+              <button class="btn" type="button" id="claim-submit" disabled>生成申报</button>
+              <span class="form-error" id="claim-error" role="alert"></span>
+            </div>
+          </div>
+        </div>
+        <div class="block" role="tabpanel" data-block="records">
+          <div class="panel">
+            <h2>申报与拨付</h2>
+            <table class="data" id="claim-table"></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 质量 -->
+      <section id="tab-quality" class="tab-section" role="tabpanel" aria-label="质量" hidden>
+        <div class="blocks" role="tablist" aria-label="质量区块">
+          <button type="button" role="tab" data-block="tasks">抽查任务</button>
+          <button type="button" role="tab" data-block="records">抽查记录</button>
+        </div>
+        <div class="block" role="tabpanel" data-block="tasks">
+          <div class="grid-2">
+            <div class="panel">
+              <h2>按比例随机抽查</h2>
+              <form id="random-form" class="form-grid">
+                <div class="field"><label for="q-rate">抽查比例（%）</label><input id="q-rate" name="sample_rate" type="number" min="1" max="100" value="30" required></div>
+                <div class="field"><label for="q-random-method">方式</label><select id="q-random-method" name="inspection_method"><option>电话回访</option><option>上门核查</option></select></div>
+                <div class="form-actions wide"><button class="btn" type="submit">生成抽查任务</button></div>
+              </form>
+            </div>
+            <div class="panel">
+              <h2>录入抽查结果</h2>
+              <form id="quality-form" class="form-grid">
+                <div class="field"><label for="q-target-type">抽查对象</label><select id="q-target-type" name="target_type"><option value="order">已完成订单</option><option value="caregiver">护工</option></select></div>
+                <div class="field span-2" id="q-order-field"><label for="q-order">订单</label><select id="q-order" name="order_id"></select></div>
+                <div class="field span-2" id="q-caregiver-field" hidden><label for="q-caregiver">护工</label><select id="q-caregiver" name="caregiver_id"></select></div>
+                <div class="field"><label for="q-method">方式</label><select id="q-method" name="inspection_method"><option>电话回访</option><option>上门核查</option></select></div>
+                <div class="field"><label for="q-score">评分（0–100）</label><input id="q-score" name="score" type="number" min="0" max="100" required></div>
+                <div class="field span-2"><label for="q-issues">问题标签</label><input id="q-issues" name="issue_tags" maxlength="200" placeholder="多个问题用逗号分隔"></div>
+                <div class="field span-2"><label for="q-requirement">整改要求</label><input id="q-requirement" name="rectification_requirement" maxlength="300" placeholder="无问题可留空"></div>
+                <div class="form-actions wide"><button class="btn" type="submit">保存结果</button></div>
+              </form>
+            </div>
+          </div>
+        </div>
+        <div class="block" role="tabpanel" data-block="records">
+          <div class="op-panel" id="quality-op-panel" hidden>
+            <div class="op-panel-head"><h2></h2><button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+            <div class="op-panel-body"></div>
+          </div>
+          <div class="panel">
+            <h2>抽查与整改</h2>
+            <table class="data" id="quality-table"></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 补贴与质量总览 -->
+      <section id="tab-line5" class="tab-section" role="tabpanel" aria-label="补贴与质量" hidden>
+        <div class="kpi-strip" id="line5-metrics"></div>
+        <div class="grid-2">
+          <div class="panel narrow-panel">
+            <h2>监管待办</h2>
+            <div class="list" id="line5-claim-queue"></div>
+          </div>
+          <div class="panel narrow-panel">
+            <h2>整改跟踪</h2>
+            <div class="list" id="line5-rectify"></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="panel narrow-panel">
+            <h2>有效补贴政策</h2>
+            <div class="list" id="line5-policy-list"></div>
+          </div>
+          <div class="panel narrow-panel">
+            <h2>护工质量排行</h2>
+            <div class="list rank-list" id="line5-quality-ranking"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 运维 -->
+      <section id="tab-ops" class="tab-section" role="tabpanel" aria-label="运维" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>评估到期 · 待暂停计划</h2>
+            <button class="btn danger" type="button" id="btn-pause">暂停过期计划</button>
+          </div>
+          <table class="data" id="expired-table"></table>
+        </div>
+      </section>
+
+    </main>
   </div>
 </div>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
 
-<!-- 按依赖顺序加载：core → auth → 业务模块 → main(启动) -->
-<script src="/assets/js/core.js"></script>
-<script src="/assets/js/auth.js"></script>
-<script src="/assets/js/elders.js"></script>
-<script src="/assets/js/orders.js"></script>
-<script src="/assets/js/schedules.js"></script>
-<script src="/assets/js/subsidy.js"></script>
-<script src="/assets/js/quality.js"></script>
-<script src="/assets/js/ops.js"></script>
-<script src="/assets/js/main.js"></script>
+<dialog class="confirm" id="confirm-dialog" aria-labelledby="confirm-title">
+  <div class="confirm-inner">
+    <h2 id="confirm-title"></h2>
+    <p></p>
+    <div class="confirm-actions">
+      <button class="btn ghost cancel" type="button">取消</button>
+      <button class="btn confirm" type="button">确认</button>
+    </div>
+  </div>
+</dialog>
+
+<script type="module" src="/assets/js/main.js"></script>
 </body>
 </html>
